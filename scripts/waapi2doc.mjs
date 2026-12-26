@@ -472,7 +472,7 @@ function main() {
   report.worst_error_frames = worst;
 
   const doc = {
-    project_schema: 1,
+    project_schema: 2,
     generator: { app: 'waapi2doc', version: '0.0.1' },
     meta: { title: 'WAAPI 转译（' + inputPath.split(/[\\/]/).pop() + '）', created_at: null, modified_at: null },
     assets: [],
@@ -486,7 +486,6 @@ function main() {
       // 独立元素；轨序 = 叠放顺序（谁压谁）。
       tracks: layers.map((layer) => ({ id: 'waapi-' + layer.id, kind: 'video', layers: [layer] })),
     },
-    view: { playhead: 0, selection: null, zoom: 1 },
     // 画布底色：快照给了就带上（#rgb / #rrggbb / #rrggbbaa）。它是**零图层**的落地方式 ——
     // 底色不依赖任何图层，所以它能不能出图，直接判定 render_hints 有没有被渲染器吃进去。
     render_hints: Object.assign(

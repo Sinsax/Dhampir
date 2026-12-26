@@ -1,7 +1,7 @@
 // 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。
-// 上游是 Rust 类型：crates/dhampir-timeline/src/schema.rs。
+// 上游是 Rust 类型：crates/dhampir-timeline/src/{layer.rs,project.rs}。
 //
-// 契约冻结在 schema v1；破坏性改动一律 +1（见 plan/video-editor-plan.md 的 M4 退出标准）。
+// 时间线契约是 TimelineV2（schema v4）；破坏性改动一律 +1。
 
 export interface Asset {
   /** 内容指纹。**只记录，不校验** —— 怎么算是宿主的事。 */
@@ -357,12 +357,6 @@ export interface TransitionSpec {
   duration: number;
   /** 类型串，对应 core 的转场注册表。 */
   kind: string;
-}
-
-export interface View {
-  playhead?: number;
-  selection?: string | null;
-  zoom?: number;
 }
 
 export type Window = Record<string, never>;

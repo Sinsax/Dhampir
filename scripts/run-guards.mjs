@@ -84,8 +84,8 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** 名字长这样的一律算守卫。 */
 export const GUARD_FILE_RE = /^check-.*\.mjs$/;
 
-/** 名字不像守卫、但确实是守卫的两个（它们是契约检查，不是 check-* 命名）。 */
-export const ALSO_GUARDS = ['api-surface.mjs', 'timeline-contract.mjs'];
+/** 名字不像守卫、但确实是守卫的三个（它们是契约检查，不是 check-* 命名）。 */
+export const ALSO_GUARDS = ['api-surface.mjs', 'timeline-contract.mjs', 'host-api-contract.mjs'];
 
 /**
  * 红的那条要回印多少行。
@@ -110,6 +110,8 @@ export const GUARDS = [
   { script: 'check-ci-guards.mjs', args: [], deps: 'static' },
   { script: 'check-core-purity.mjs', args: [], deps: 'static' },
   { script: 'check-dep-graph.mjs', args: [], deps: 'static' },
+  // 工程文件契约号的字面量（scripts / fixtures / out）：schema 1→2 时漏改的就是这批。
+  { script: 'check-project-schema.mjs', args: [], deps: 'static' },
   { script: 'check-text-hygiene.mjs', args: [], deps: 'static' },
   { script: 'check-linux-portability.mjs', args: [], deps: 'static' },
   { script: 'check-sequential-decode.mjs', args: [], deps: 'static' },
@@ -158,6 +160,7 @@ export const GUARDS = [
   { script: 'check-same-origin-proxy.mjs', args: [], deps: 'static' },
   { script: 'api-surface.mjs', args: [], deps: 'static' },
   { script: 'timeline-contract.mjs', args: [], deps: 'cargo' },
+  { script: 'host-api-contract.mjs', args: [], deps: 'cargo' },
   { script: 'check-cli.mjs', args: [], deps: 'cli' },
   // 老工程逐字节不变（第 80 轮）：这台机器上要比对**已发布产物**渲染同一批帧。
   // 它要 GPU 出片 + dist/ 里的历史产物 + out/effects-demo 那份带素材的工程，

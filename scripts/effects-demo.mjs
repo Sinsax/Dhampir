@@ -169,7 +169,6 @@ function buildDoc() {
         { id: 'empty.png', kind: 'image', name: '全透明（给背景滤镜用）', uri: 'assets/empty.png', frame_count: 1, timebase: { num: FPS, den: 1 }, width: 64, height: 64, tags: {}, content_hash: null },
       ],
       timeline: { schema: sample.timeline.schema, timebase: { num: FPS, den: 1 }, markers: [], tracks },
-      view: { playhead: 0, selection: null, zoom: 1 },
       render_hints: { width: DOC_W, height: DOC_H, format: 'mp4' },
       extensions: sample.extensions,
     },

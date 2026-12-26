@@ -1,5 +1,5 @@
 {
-  "project_schema": 1,
+  "project_schema": 2,
   "generator": {
     "app": "dhampir",
     "version": "0.0.1"
@@ -3435,11 +3435,6 @@
         "danmaku": null
       }
     ]
-  },
-  "view": {
-    "playhead": 0,
-    "selection": null,
-    "zoom": 1
   },
   "render_hints": {
     "width": 640,

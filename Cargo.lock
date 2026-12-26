@@ -294,6 +294,7 @@ name = "dhampir-core"
 version = "0.5.0"
 dependencies = [
  "bytemuck",
+ "dhampir-effects",
  "dhampir-timeline",
  "gif",
  "image-webp",
@@ -301,6 +302,25 @@ dependencies = [
  "png",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "dhampir-effects"
+version = "0.5.0"
+dependencies = [
+ "schemars",
+ "serde",
+]
+
+[[package]]
+name = "dhampir-host-protocol"
+version = "0.5.0"
+dependencies = [
+ "dhampir-effects",
+ "dhampir-timeline",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -314,6 +334,7 @@ dependencies = [
 name = "dhampir-timeline"
 version = "0.5.0"
 dependencies = [
+ "dhampir-effects",
  "schemars",
  "serde",
  "serde_json",
@@ -325,6 +346,7 @@ version = "0.5.0"
 dependencies = [
  "console_error_panic_hook",
  "dhampir-core",
+ "dhampir-host-protocol",
  "dhampir-media",
  "log",
  "serde_json",
@@ -340,6 +362,7 @@ name = "dhampir-worker"
 version = "0.5.0"
 dependencies = [
  "dhampir-core",
+ "dhampir-host-protocol",
  "dhampir-media",
  "env_logger",
  "log",

@@ -22,9 +22,10 @@
 
 use dhampir_core::compose::{self, Composite, Layer};
 use dhampir_core::gpu::NATIVE_BACKENDS;
+use dhampir_core::overlay::SubtitleTable;
 use dhampir_core::readback;
 use dhampir_core::render::{RenderSpace, SourceResolver, TimelineRenderer};
-use dhampir_core::timeline::schema::Project;
+use dhampir_core::timeline::project::{ProjectDoc, load_doc};
 use dhampir_worker::baseline::open_leg;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -58,10 +59,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let limit: usize = args.get(1).and_then(|text| text.parse().ok()).unwrap_or(30);
     // 第三个参数给了工程文件的话，就**按工程求值**，而不是渲那张硬编码的单层。
     // 这样这条管道才能与浏览器那条（样本工程）比。
-    let project: Option<Project> = match args.get(2) {
+    let doc: Option<ProjectDoc> = match args.get(2) {
         Some(path) => {
             let text = std::fs::read_to_string(path)?;
-            Some(serde_json::from_str(&text)?)
+            Some(load_doc(&text)?)
         }
         None => None,
     };
@@ -138,9 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 这一条我上一轮修错过一次：当时把「从源取帧率」当成了通用修法，
     // 于是 90 帧被编成 60fps / 1.5 秒，而浏览器那条是 30fps / 3.0 秒 ——
     // **帧数一样、时长差一半**。只看帧数发现不了。
-    let encoder_fps = match &project {
+    let encoder_fps = match &doc {
         Some(loaded) => {
-            let timebase = &loaded.timebase;
+            let timebase = &loaded.timeline.timebase;
             if timebase.den == 0 {
                 return Err("工程的 timebase 分母为 0".into());
             }
@@ -149,6 +150,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => source_fps,
     };
 
+    let assets = doc.as_ref().map(|loaded| loaded.asset_timebases());
+    // 这个示例不加载字幕素材。空表 → None；显式评估是为了守住
+    // 「渲染帧又读时间线的文件必须评估 overlay」的结构规则。
+    let subtitles = SubtitleTable::new();
     let frame_bytes = width * height * 4;
     let size = (width as u32, height as u32);
 
@@ -306,10 +311,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 2) 渲染（走 core 的同一个入口，与两个宿主一致）
         // **按工程求值**（给了工程的话）：这正是浏览器那条路调的东西，
         // 所以两边的差异只可能来自渲染与运行时，而不是「求值不同」。
-        let composite = match &project {
-            Some(loaded) => compose::evaluate(loaded, frames as i64),
+        let composite = match &doc {
+            Some(loaded) => {
+                compose::evaluate_v2_with_assets(&loaded.timeline, frames as i64, assets.as_ref())
+            }
             None => single_layer.clone(),
         };
+        if let Some(loaded) = &doc {
+            let _ = dhampir_core::overlay::evaluate_overlay(
+                &loaded.timeline,
+                frames as i64,
+                loaded.sequence_size(),
+                Some(&subtitles),
+            );
+        }
 
         let mut resolver = SequenceSource {
             view: upload_target.create_view(&wgpu::TextureViewDescriptor::default()),
@@ -385,7 +400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("媒体：{media}  {width}x{height} @{source_fps}fps");
     println!(
         "输出帧率 {encoder_fps}（来源：{}）",
-        if project.is_some() {
+        if doc.is_some() {
             "工程 timebase"
         } else {
             "源视频"

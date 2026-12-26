@@ -61,7 +61,7 @@ if (has('--help') || has('-h')) { console.log(USAGE); process.exit(0); }
 /** 一帧工程：一条视频层（`0..end`）+ 可选的调整层（同一条特效，窗口 30..126）。 */
 export function buildDoc({ effects = null, end = 480, size = 1920, hints = null } = {}) {
   return {
-    project_schema: 1,
+    project_schema: 2,
     generator: { app: 'dhampir', version: '0.0.1' },
     meta: { title: 'handoff-probe', created_at: null, modified_at: null },
     assets: [{
@@ -79,7 +79,6 @@ export function buildDoc({ effects = null, end = 480, size = 1920, hints = null 
         ...(effects ? [{ id: 'adj', kind: 'video', layers: [{ id: 'adj', start: 30, end: 126, effects }] }] : []),
       ],
     },
-    view: { playhead: 0, selection: null, zoom: 1 },
     render_hints: { width: hints?.width ?? 1920, height: hints?.height ?? 1080, format: 'mp4' },
     extensions: {},
   };

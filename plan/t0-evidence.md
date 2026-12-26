@@ -35,12 +35,12 @@ op 由页面回传，所以 driver 不会另抄一份「怎么挑元素」，两
     $ node scripts/web-check.mjs --local --verdict trim-parity --cli "C:/Program Files/nodejs/node.exe"
     判定回传：trim-parity
       op：{"op":"trim","layer":"a","edge":"out","to":15}
-      - CLI 编辑退出 1：Error: Cannot find module 'F:\para\Code\Dhampir\edit'
+      - CLI 编辑退出 1：Error: Cannot find module 'F:\Sinsa\Code\Dhampir\edit'
     EXIT=1
 
 这条同时证明了两件事：① 判据**能变红**；② 变红时**点名理由**，而不是只说"失败了"。
 
-> **注（2026-09-30 加）**：上面报错里的 `F:\para\…\edit` 是**命令行的原始输出**，保留不改。
+> **注（2026-09-30 加）**：上面报错里的 `F:\Sinsa\…\edit` 是**命令行的原始输出**，保留不改。
 > 它只是这次反向验证的取证，**不是本仓的路径依赖**。
 
 还有一次真实的反例（不是构造的）：第一版把「页面那份工程」与 fixture 原始文件做了全等比较，

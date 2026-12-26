@@ -19,8 +19,8 @@
 | 号 | 管什么 |
 |---|---|
 | `version` | 产品版本：产物名、Release 资产名 |
-| `project_schema = 1` | 工程文件能不能读 |
-| `host_api = 7` | wasm 导出面对不对得上（只增不减） |
+| `project_schema = 2` | 工程文件能不能读 |
+| `host_api = 9` | wasm 导出面对不对得上（只增不减） |
 
 产物 = `dhampir-<版本>-<平台>.zip` + `.sha256.txt` + `.manifest.json`，
 平台 `win32-x64` / `linux-x64`，各平台原生构建（不交叉编译）。
@@ -53,6 +53,8 @@ cargo run -q -p dhampir-worker --bin dhampir -- --help
 ```
 crates/
   dhampir-timeline/   帧号 ↔ 时间码（纯整数）、自检、golden 报告
+  dhampir-effects/    特效注册表：EffectSpec 类型 + 唯一 REGISTRY（纯数据）
+  dhampir-host-protocol/  宿主 API 的返回体形状、Capabilities、precheck（依赖 timeline + effects）
   dhampir-media/      编解码契约 trait（零实现）
   dhampir-core/       渲染、GPU 抽象、读回、PNG 编码；零 #[cfg]
   dhampir-wasm/       浏览器宿主（wasm32）
@@ -64,8 +66,8 @@ records/              里程碑证据
 scripts/              守卫、测量、打包、本地服务
 ```
 
-依赖单向无环：`timeline ← media`、`timeline ← core`；`wasm` 与 `worker` 各依赖
-`core + media`，互不依赖。
+依赖单向无环：`timeline ← effects`，`timeline + effects ← core / host-protocol`，`timeline ← media`；
+`wasm` 与 `worker` 各依赖 `core + media + host-protocol`，互不依赖。
 
 五条铁律：整数帧号，不用浮点秒；帧率是有理数（29.97 = `30000/1001`）；特效是
 「类型 + 参数」的声明式数据；按 WebGPU 能力下限写；SSIM 判回归必须设容差，容差表独立成文件。

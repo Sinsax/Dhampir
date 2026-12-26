@@ -4,9 +4,9 @@ exit: 0
 ----- stdout -----
 dhampir · WGSL 构造普查
 扫描：2 份文件
-  F:/para/Code/Dhampir/crates/dhampir-core/src/shaders/probe.wgsl
+  F:/Sinsa/Code/Dhampir/crates/dhampir-core/src/shaders/probe.wgsl
     1579 字节、去注释后 19 行非空、用了 11 种构造
-  F:/para/Code/Dhampir/crates/dhampir-core/src/shaders/scene.wgsl
+  F:/Sinsa/Code/Dhampir/crates/dhampir-core/src/shaders/scene.wgsl
     14141 字节、去注释后 108 行非空、用了 28 种构造
 
 构造总表（28 种，按计数降序）：

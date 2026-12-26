@@ -217,7 +217,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 
 ----- stderr -----
-warning: linker stdout: 正在创建库 F:\para\Code\Dhampir\target\debug\deps\dhampir_wasm.dll.lib 和对象 F:\para\Code\Dhampir\target\debug\deps\dhampir_wasm.dll.exp
+warning: linker stdout: 正在创建库 F:\Sinsa\Code\Dhampir\target\debug\deps\dhampir_wasm.dll.lib 和对象 F:\Sinsa\Code\Dhampir\target\debug\deps\dhampir_wasm.dll.exp
   |
   = note: `#[warn(linker_messages)]` on by default
 

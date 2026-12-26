@@ -1,12 +1,12 @@
 # 宿主 API
 
-Version: 7
+Version: 9
 
-形状的真值在 `crates/dhampir-timeline/src/host_api.rs`；版本问 `dhampir_host_api_version`；导出名单在文末。本文件由 `scripts/api-surface.mjs` 钉住 `Version:` 行与文末名单，其余说明由人写。
+形状的真值在 `crates/dhampir-host-protocol/src/lib.rs`；TS 类型在 `schema/host-api-v9.d.ts`（`scripts/host-api-contract.mjs` 生成）；版本问 `dhampir_host_api_version`；导出名单在文末。本文件由 `scripts/api-surface.mjs` 钉住 `Version:` 行与文末名单，其余说明由人写。
 
 ## 版本与构建
 
-`dhampir_host_api_version` 返回整数，与 `host_api::HOST_API_VERSION` 同值（现在 7）；`dhampir_build_id` 返回 `git=<短 sha> api=<n>`（sha 由 `scripts/package.mjs` 经 `DHAMPIR_GIT_SHA` 注入，开发树是 `git=unknown`；**形状不承诺**）。返回体里**没有** `version` 键：启动时问一次就够。**字段增减都要 +1** —— 形状变了就是破坏性改动。
+`dhampir_host_api_version` 返回整数，与 `dhampir_host_protocol::HOST_API_VERSION` 同值（现在 9）；`dhampir_build_id` 返回 `git=<短 sha> api=<n>`（sha 由 `scripts/package.mjs` 经 `DHAMPIR_GIT_SHA` 注入，开发树是 `git=unknown`；**形状不承诺**）。返回体里**没有** `version` 键：启动时问一次就够。**字段增减都要 +1** —— 形状变了就是破坏性改动。
 
 ## v1 -> v2 变了什么
 
@@ -56,6 +56,40 @@ Version: 7
 
 `overlay.subtitle_style` 多一个键 `anchor_bottom`：**文字块底边的归一化 y**（`0` = 画面顶边，`1` = 画面底边，缺省 `1.0` = 贴底）。左右安全宽改由 `safe_width_ratio` 显式接管后，`bottom_margin` 才回到「距底边多远」的本职；`anchor_bottom` 是归一化坐标，不是那个比例。缺省 1.0 不进返回体、也不进工程文件；**弹幕恒为 `1.0`**（`DanmakuSpec` 没有这个字段）。
 
+## v7 -> v8 变了什么（N0 命令层）
+
+导出面多三条：`dhampir_command_apply(command_id, args_json, base_rev)`、
+`dhampir_command_specs()`、`dhampir_editor_state()`；返回体多 `CommandOutcome`
+（`{ok, rev, summary, issues, history}`）、`EditorStateView`（`{rev, history}`）与
+`HistoryView`（camelCase：`canUndo` / `canRedo` / `undoLabel` / `redoLabel`）。
+`rev`：`dhampir_project_open` 成功为 0；成功的文档命令 / undo / redo 各 +1；
+失败、noop 与 view 不涨。`dhampir_project_edit` 仍是无 rev 参数的低层入口（同样 +1）。
+同一批里 `project_schema` 1→2：删掉 `ProjectDoc.view`（视图态归 Web），
+`dhampir_project_open` 只认 v2 工程文件；`timeline.schema` 仍是 4。
+
+## v8 -> v9 变了什么
+
+返回体形状一个键都没动；**导出面多一条** `dhampir_editor_schema` —— 属性面板 / 关键帧菱形读的
+`ElementTypeSpec.props` + `EffectSpec.params`（`ParamSpec`：label / type / min / max / default /
+step / group / animatable / unit）。`dhampir_command_specs` 从 10 条变 12 条：新增
+`timeline.setProps` 与 `timeline.setKeyframes`（id 原文 camelCase），原 10 条 id 一个都没动。
+N4 同版再追加 3 条（`clipboard.paste` / `clipboard.duplicate` / `timeline.removeMany`），
+到 **15 条**；前 12 条 id 不动（清单内容增加，导出面与返回体形状没有变化，不再升版本）。
+
+## S4：返回体的名字（当时版本 8）
+
+`timeline_host.rs` 里原先用 `json!` 手拼的公开返回体现在是 `dhampir-host-protocol` 的命名 struct：
+`EditResultView`（`dhampir_project_edit` / `undo` / `redo` 的 `{ok, summary, issues}`）、
+`BeginFrameResult`（含 `FrameCacheStatsView` / `UploadStatsView`）、
+`TextFrameResult` / `TextFrameErrorView`（`dhampir_project_text_frame` 的成功 / 失败两套形状）、
+`SetSubtitlesResult`（`dhampir_project_set_subtitles`）。键集与值都不变（只是 JSON 对象的键序变成
+struct 声明序），**`HOST_API_VERSION` 当时仍是 8**。完整 TS 在 `schema/host-api-v9.d.ts`。
+
+清单里的文字形状 `TextFrameItemView` / `DanmakuFrameItemView` / `TextFrameStyleView` 由 wasm 与
+worker 共用（转换宏 `text_frame_*_view!`）。**已知漂移**：worker 的 style 仍是 8 键
+（缺 `outer_stroke_px` / `outer_stroke_color` / `family` / `weight`），wasm 是 12 键 ——
+`TextFrameStyleView` 的那 4 个字段是 `Option`，S4 保持两边键集原样；统一要另升版本。
+
 ## 那几行字是谁画的
 
 **宿主画**：`overlay` 只说画哪几行、各占哪个矩形；栅格化是实现侧的事，所以两个宿主允许像素不同 —— 比对的是**结构**（项数/文本/矩形/泳道/帧区间），不是字形像素。
@@ -69,6 +103,10 @@ Version: 7
 - `dhampir_asset_animation_info`
 - `dhampir_asset_load_animation`
 - `dhampir_build_id`
+- `dhampir_command_apply`
+- `dhampir_command_specs`
+- `dhampir_editor_schema`
+- `dhampir_editor_state`
 - `dhampir_host_api_version`
 - `dhampir_project_attach`
 - `dhampir_project_begin_frame`

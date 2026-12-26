@@ -29,7 +29,7 @@
 use std::cell::RefCell;
 
 use dhampir_core::cache::FrameCache;
-use dhampir_core::timeline::host_api;
+use dhampir_host_protocol as host_api;
 use wasm_bindgen::prelude::*;
 
 thread_local! {

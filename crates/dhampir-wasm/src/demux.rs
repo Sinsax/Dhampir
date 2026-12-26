@@ -626,7 +626,7 @@ mod tests {
         // 而是走真正的 MP4 解析器 —— 从字节到样本表到 GOP 段。
         // 它比纯粹测 gop_slices 强的地方在于：样本表本身也是被解析出来的，
         // 只有解析与切片**两头都对**，这条才过得去。
-        use dhampir_core::timeline::host_api::{SampleView, gop_slices};
+        use dhampir_host_protocol::{SampleView, gop_slices};
 
         let track = parse_video_track(&tiny_mp4()).expect("应当能解析");
         let samples: Vec<SampleView> = track

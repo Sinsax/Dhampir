@@ -1,0 +1,23 @@
+[package]
+name = "dhampir-host-protocol"
+description = "dhampir 的宿主 API 契约：wasm / worker 两个宿主共用的返回体形状、Capabilities 与 precheck。只依赖 dhampir-timeline 与 dhampir-effects。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+dhampir-timeline = { workspace = true, features = ["serde"] }
+dhampir-effects = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `json-schema` 只给生成器用：不默认打开，免得所有宿主都编一份 schemars。
+schemars = { version = "1", optional = true }
+
+[features]
+json-schema = ["dep:schemars", "dhampir-timeline/json-schema"]
+
+[[example]]
+name = "emit_host_api_schema"
+required-features = ["json-schema"]

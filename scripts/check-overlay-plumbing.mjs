@@ -50,11 +50,12 @@ const CORE_OVERLAY = 'crates/dhampir-core/src/overlay.rs';
 const PIPELINE = 'crates/dhampir-worker/src/pipeline.rs';
 const CLI = 'crates/dhampir-worker/src/bin/dhampir.rs';
 const WASM_HOST = 'crates/dhampir-wasm/src/timeline_host.rs';
+const HOST_PROTOCOL = 'crates/dhampir-host-protocol/src/lib.rs';
 const ENGINE = 'web/engine.js';
 const APP = 'web/app.js';
 
 /** 要读的文件。缺了任何一个都判红 —— 守卫找不到证据时不该通过。 */
-export const REQUIRED_FILES = [CORE_OVERLAY, PIPELINE, CLI, WASM_HOST, ENGINE, APP];
+export const REQUIRED_FILES = [CORE_OVERLAY, PIPELINE, CLI, WASM_HOST, HOST_PROTOCOL, ENGINE, APP];
 
 /** 这两个文件必须被「渲染 + 读时间线」命中：它们是 T2 接上线的两个宿主。 */
 export const HOSTS = [PIPELINE, WASM_HOST];
@@ -254,26 +255,32 @@ export function overlayProblems(files) {
   //    方向是**单向包含**：宿主读的键 ⊆ wasm 发的键。反向不要求 —— wasm 多发几个留给后续/
   //    别的宿主是允许的。
   if (engine !== null) {
-    const wasm = files[WASM_HOST] === undefined ? '' : files[WASM_HOST];
+    // S4 起 wasm 的样式不再手拼 json!：键集在 host_api 的 `TextFrameStyleView` 结构体
+    // 字段上（wasm 用 `text_frame_style_view!` 宏把它填出来）。
+    const hostProtocol = files[HOST_PROTOCOL] === undefined ? '' : files[HOST_PROTOCOL];
     const readStart = engine.indexOf('function rasterKey(');
     const readEnd = engine.indexOf('function drawShadow(');
     const readSlice = readStart >= 0 && readEnd > readStart ? engine.slice(readStart, readEnd) : '';
-    const jsonStart = wasm.indexOf('fn text_style_json(');
-    const jsonEnd = jsonStart >= 0 ? wasm.indexOf(String.fromCharCode(10) + '}' + String.fromCharCode(10), jsonStart) : -1;
-    const jsonSlice = jsonStart >= 0 && jsonEnd > jsonStart ? wasm.slice(jsonStart, jsonEnd) : '';
-    if (readSlice === '' || jsonSlice === '') {
+    const styleStart = hostProtocol.indexOf('pub struct TextFrameStyleView {');
+    const styleEnd = styleStart >= 0
+      ? hostProtocol.indexOf(String.fromCharCode(10) + '}', styleStart)
+      : -1;
+    const styleSlice = styleStart >= 0 && styleEnd > styleStart
+      ? hostProtocol.slice(styleStart, styleEnd)
+      : '';
+    if (readSlice === '' || styleSlice === '') {
       problems.push('样式载荷规则找不到锚点：' + ENGINE + ' 的 `rasterKey(`…`drawShadow(` 之间或 ' +
-        WASM_HOST + ' 的 `fn text_style_json(` 取不到（改名了就把这条规则一起改，别删）');
+        HOST_PROTOCOL + ' 的 `pub struct TextFrameStyleView {` 取不到（改名了就把这条规则一起改，别删）');
     } else {
       const read = new Set();
       for (const m of readSlice.matchAll(/\bstyle\.([a-z_][a-z0-9_]*)/g)) read.add(m[1]);
       const sent = new Set();
-      for (const m of jsonSlice.matchAll(/"([a-z_][a-z0-9_]*)"\s*:/g)) sent.add(m[1]);
+      for (const m of styleSlice.matchAll(/\bpub ([a-z_][a-z0-9_]*):/g)) sent.add(m[1]);
       const missing = [...read].filter((k) => !sent.has(k));
       if (missing.length > 0) {
         problems.push('宿主读的样式键 wasm 没发：' + JSON.stringify(missing) + ' —— ' +
           '症状是"那一层永远不出现"（成片两层描边、预览只有一层就是它），而两端各自看都正常。' +
-          '要么在 ' + WASM_HOST + ' 的 `text_style_json` 里补发，要么宿主别读它');
+          '要么在 ' + HOST_PROTOCOL + ' 的 `TextFrameStyleView` 里补字段，要么宿主别读它');
       }
     }
   }
@@ -365,19 +372,6 @@ function runSelfTest() {
     'use dhampir_core::overlay::{SubtitleTable, evaluate_overlay};',
     'use dhampir_core::render::{compose_overlay, ink_report};',
     'use dhampir_timeline::text_layout::place_line;',
-    // 第 8 条判据的锚点：宿主画字用的那份样式，**每个键都要在这里发出去**。
-    'fn text_style_json(style: &TextStyle) -> serde_json::Value {',
-    '    serde_json::json!({',
-    '        "color": style.color,',
-    '        "outline": style.outline,',
-    '        "stroke_px": style.stroke_px,',
-    '        "stroke_color": style.stroke_color,',
-    '        "outer_stroke_px": style.outer_stroke_px,',
-    '        "outer_stroke_color": style.outer_stroke_color,',
-    '        "family": style.family,',
-    '        "weight": style.weight,',
-    '    })',
-    '}',
     'fn text_lines(doc: &ProjectDoc, frame: i64, target: (u32, u32)) -> Vec<TextLineSpec> {',
     '    let Some(overlay) = evaluate_overlay(&doc.timeline, frame, doc.sequence_size(), Some(subtitles)) else {',
     '        return Vec::new();',
@@ -403,13 +397,30 @@ function runSelfTest() {
     '}',
     '',
   ].join('\n');
+  // 第 8 条判据的锚点（S4 起）：宿主画字用的那份样式，**每个字段都要在这里发出去**。
+  const okHostProtocol = [
+    'pub struct TextFrameStyleView {',
+    '    pub color: [u8; 4],',
+    '    pub outline: bool,',
+    '    pub stroke_px: f32,',
+    '    pub stroke_color: [u8; 4],',
+    '    pub outer_stroke_px: Option<f32>,',
+    '    pub outer_stroke_color: Option<[u8; 4]>,',
+    '    pub family: Option<Option<String>>,',
+    '    pub weight: Option<u32>,',
+    '    pub shadow_color: Option<[u8; 4]>,',
+    '    pub shadow_dx_px: f32,',
+    '    pub shadow_dy_px: f32,',
+    '    pub shadow_blur_px: f32,',
+    '}',
+  ].join('\n');
   const okCli = 'let overlay = evaluate_overlay(&doc.timeline, frame, sequence, Some(&table));\n';
   const okEngine = [
     // 两条判据：**两类样式各传各的**（`manifest.subtitle_style` / `manifest.danmaku_style`）、
     // 且栅格化的入参是**一套样式**而不是散开的 `color, outline`。
     
     // ⚠️ 第 8 条判据（样式载荷覆盖）要求这里出现 `function rasterKey(` 与 `function drawShadow(`
-    // 两个锚点，且两者之间读的 `style.*` 键都能在 `okHost` 的 `text_style_json` 里找到。
+    // 两个锚点，且两者之间读的 `style.*` 键都能在 `okHostProtocol` 的 `TextFrameStyleView` 里找到。
     // 夹具里读的键**故意与 okHost 发的那一组逐字对应** —— 这样"删掉一个键"的变异才抓得住。
     'function rasterKey(line, style) {',
     '  return [style.color, style.outline, style.stroke_px, style.stroke_color,',
@@ -430,6 +441,7 @@ function runSelfTest() {
     [PIPELINE]: okPipeline,
     [CLI]: okCli,
     [WASM_HOST]: okHost,
+    [HOST_PROTOCOL]: okHostProtocol,
     [ENGINE]: okEngine,
     [APP]: okApp,
   });
@@ -511,9 +523,9 @@ function runSelfTest() {
   expect('页面没有读 textManifest -> 必须红', false, appNoManifest, '没有读 textManifest');
 
   // ★ 第 8 条判据的变异：**wasm 少发一个宿主读着的键** —— 这一条就是 2026-10-16 的真事故
-  //   （`text_style_json` 没发 `outer_stroke_px` ⇒ 成片两层描边、预览只有一层，没有任何测试红）。
+  //   （wasm 没发 `outer_stroke_px` ⇒ 成片两层描边、预览只有一层，没有任何测试红）。
   const noOuter = base();
-  noOuter[WASM_HOST] = okHost.replace('        "outer_stroke_px": style.outer_stroke_px,\n', '');
+  noOuter[HOST_PROTOCOL] = okHostProtocol.replace('    pub outer_stroke_px: Option<f32>,\n', '');
   expect('wasm 少发宿主读的样式键 -> 必须红', false, noOuter, '宿主读的样式键 wasm 没发');
 
   // ★ 反向那一半：宿主读一个 wasm 从没发过的键（合成的，证明规则认的是"读的键"，不是特例名单）。

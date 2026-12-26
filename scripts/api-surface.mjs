@@ -57,7 +57,7 @@ export const MODULE_CLASS = {
 /** 宿主 API 文档、它钉住的模块、以及版本常量的来源（都是仓库相对路径）。 */
 export const HOST_API_DOC = 'docs/host-api.md';
 export const HOST_API_MODULE = 'timeline_host.rs';
-export const HOST_API_SOURCE = 'crates/dhampir-timeline/src/host_api.rs';
+export const HOST_API_SOURCE = 'crates/dhampir-host-protocol/src/lib.rs';
 
 /** 版本常量那一行、文档里的版本行、名单里的列表项。**都按整行认，不认行内提及。** */
 const VERSION_DECL = /pub const HOST_API_VERSION: u32 = (\d+);/;

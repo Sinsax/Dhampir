@@ -223,7 +223,7 @@ Windows 上 Rust 的 `std::env::temp_dir()` 读 **`TMP`**，**忽略 `TMPDIR` �
 一条都没跑却看着像绿的。真跑是秒级。
 
 ```text
-TMP=F:\para\Code\Dhampir\.workbuddy-tmp \
+TMP=F:\Sinsa\Code\Dhampir\.workbuddy-tmp \
 cargo test -p dhampir-worker --test text_tilt -- --ignored
 ```
 

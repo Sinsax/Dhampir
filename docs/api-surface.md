@@ -31,6 +31,10 @@
 - `dhampir_asset_animation_info`
 - `dhampir_asset_load_animation`
 - `dhampir_build_id`
+- `dhampir_command_apply`
+- `dhampir_command_specs`
+- `dhampir_editor_schema`
+- `dhampir_editor_state`
 - `dhampir_host_api_version`
 - `dhampir_project_attach`
 - `dhampir_project_begin_frame`

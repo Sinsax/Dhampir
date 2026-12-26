@@ -257,14 +257,16 @@ function readRustConst(relativePath, name) {
   }
 }
 
-/** `dhampir-core` 登记表里的特效名。**它就是"实现了几种特效"的唯一来源。** */
+/** `dhampir-effects` 登记表里的特效名。**它就是"实现了几种特效"的唯一来源。** */
 function readEffectKinds() {
   try {
-    const source = readFileSync(join(REPO_ROOT, 'crates', 'dhampir-core', 'src', 'effects.rs'), 'utf8');
+    const source = readFileSync(join(REPO_ROOT, 'crates', 'dhampir-effects', 'src', 'lib.rs'), 'utf8');
     const block = source.match(/pub const REGISTRY[^=]*=\s*&\[([^\]]*)\]/);
     if (block === null) return null;
     // REGISTRY 里写的是常量**名**（GAUSSIAN_BLUR 之类），逐个回查它们的 kind 字符串。
-    const names = block[1].split(',').map((item) => item.trim()).filter((item) => item.length > 0);
+    // **先剥注释再切**：数组里的 `// ---- 已有 ----` 分段注释会被 split 当成常量名，
+    // 于是这里一直返回 null、capabilities.effects 变空（预检会拦下每一次导出）。
+    const names = block[1].replace(/\/\/[^\n]*/g, '').split(',').map((item) => item.trim()).filter((item) => item.length > 0);
     const kinds = [];
     for (const name of names) {
       const spec = source.match(new RegExp('pub const ' + name + ':\\s*EffectSpec\\s*=\\s*EffectSpec\\s*\\{[^}]*?kind:\\s*"([^"]+)"'));
@@ -968,7 +970,7 @@ function runSelfTest() {
 
   // ---- 资产索引 ----
   const doc = JSON.stringify({
-    project_schema: 1,
+    project_schema: 2,
     assets: [{ id: 'a.mp4', kind: 'video', uri: 'proxy1080p.mp4' }],
   });
   const fallback = JSON.stringify({ assets: { 'a.mp4': { file: 'wrong.mp4' }, 'b.mp4': { file: 'proxy1080p.mp4' } } });
@@ -979,7 +981,7 @@ function runSelfTest() {
   expect('坏 JSON 不让索引整体崩', parseAssetIndex(['{oops'], '{"assets":{"z.mp4":{"file":"z.mp4"}}}', 'x').size === 1);
   // ---- 「绝对」按**书写形态**判，不按平台判（Linux 上 path.isAbsolute('C:/…') 是 false）----
   const shown = (assets, id) => parseAssetIndex(
-    [JSON.stringify({ project_schema: 1, assets })], '', 'x'
+    [JSON.stringify({ project_schema: 2, assets })], '', 'x'
   ).get(id).file.replaceAll('\\', '/');
   expect('盘符绝对原样（正斜杠）', shown([{ id: 'c', uri: 'C:/abs/c.mp4' }], 'c') === 'C:/abs/c.mp4');
   // **POSIX 绝对在 Windows 上也要原样**。这条是补出来的：原实现用 `path.isAbsolute()`

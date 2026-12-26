@@ -1,5 +1,5 @@
 {
-  "project_schema": 1,
+  "project_schema": 2,
   "generator": {
     "app": "dhampir",
     "version": "0.0.1"
@@ -94,11 +94,6 @@
         ]
       }
     ]
-  },
-  "view": {
-    "playhead": 0,
-    "selection": "bed",
-    "zoom": 1
   },
   "render_hints": {
     "width": 640,

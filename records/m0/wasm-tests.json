@@ -14,7 +14,7 @@
     "applied": true,
     "platform": "win32",
     "reason": "win32：libuv 退出断言在本机实测复现（12 次里崩 10 次）",
-    "shim": "F:/para/Code/Dhampir/target/wasm-test-run/dhampir-wasm-test-defer-exit.cjs",
+    "shim": "F:/Sinsa/Code/Dhampir/target/wasm-test-run/dhampir-wasm-test-defer-exit.cjs",
     "why": "Windows + Node 只要真的调用 process.exit()，就可能撞上 libuv 的 UV_HANDLE_CLOSING 断言，退出码变成 -1073740791，与测试结果无关。垫片接管 process.exit，只设 process.exitCode，让 node 自然退出。12 次实测：无垫片崩 10 次、接管后崩 0 次。非 win32 上该缺陷不复现，故不注入。",
     "nota_bene": "垫片只改退出路径，不改退出码——测试失败仍然是非零退出；\"挂住\"由超时判死。",
     "override": "DHAMPIR_WASM_TEST_SHIM=1|0 可强制（在一种平台上复现另一种平台的行为）",
@@ -30,7 +30,7 @@
   "targets": [
     {
       "target": "dhampir_wasm",
-      "wasm": "F:/para/Code/Dhampir/target/wasm32-unknown-unknown/debug/deps/dhampir_wasm-628653ce2c4c228a.wasm",
+      "wasm": "F:/Sinsa/Code/Dhampir/target/wasm32-unknown-unknown/debug/deps/dhampir_wasm-628653ce2c4c228a.wasm",
       "listed_tests": [],
       "exit_code": 0,
       "passed": 0,
@@ -45,7 +45,7 @@
     },
     {
       "target": "cross_runtime",
-      "wasm": "F:/para/Code/Dhampir/target/wasm32-unknown-unknown/debug/deps/cross_runtime-76b9b220aead1347.wasm",
+      "wasm": "F:/Sinsa/Code/Dhampir/target/wasm32-unknown-unknown/debug/deps/cross_runtime-76b9b220aead1347.wasm",
       "listed_tests": [
         "golden_check_entry_point_agrees",
         "report_and_digest_describe_the_same_bytes",

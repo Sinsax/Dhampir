@@ -14,10 +14,11 @@ crate-type = ["cdylib", "rlib"]
 # 目标无关的部分（探针包装）。native 下也会编译这些，于是
 # `cargo check --workspace` 顺带验证了"同一份源码"这一半。
 #
-# 依赖方向与指导文档一字不差：**core + media**。`dhampir-timeline` 不在这里，
+# 依赖方向与指导文档一字不差：**core + media + host-protocol**。`dhampir-timeline` 不在这里，
 # 它是通过 `dhampir_core::timeline` 这个重导出用的——依赖表就是字面成立的。
 dhampir-core = { workspace = true }
 dhampir-media = { workspace = true }
+dhampir-host-protocol = { workspace = true }
 
 # ---------------------------------------------------------------------------
 # 下面全是 wasm32-only。

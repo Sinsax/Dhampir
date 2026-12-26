@@ -43,7 +43,7 @@
 //! 需要真 GPU、PATH 上的 ffmpeg 与一个中文字体，所以默认 `#[ignore]`：
 //!
 //! ```text
-//! TMP=F:\para\Code\Dhampir\.workbuddy-tmp \
+//! TMP=F:\Sinsa\Code\Dhampir\.workbuddy-tmp \
 //! cargo test -p dhampir-worker --test text_enter -- --ignored
 //! ```
 //!

@@ -58,7 +58,7 @@ window.addEventListener("unhandledrejection", (event) => {
  * 1 fps 的素材要盖 60 秒，`frame_count` 至少 60 —— 这里给 1860，与视频那份对齐。
  */
 const PROJECT = {
-  project_schema: 1,
+  project_schema: 2,
   generator: { app: "dhampir-cache-probe", version: "0" },
   meta: { title: "预渲染缓存探针", created_at: null, modified_at: null },
   assets: [
@@ -80,7 +80,6 @@ const PROJECT = {
       ] },
     ],
   },
-  view: { playhead: 0, selection: null, zoom: 1 },
   render_hints: { width: 640, height: 360, format: "mp4" },
   extensions: {},
 };

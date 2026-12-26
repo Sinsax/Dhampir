@@ -77,6 +77,16 @@ impl History {
         !self.future.is_empty()
     }
 
+    /// 下一次 undo 会撤销的那一步的标签；没有可撤销步骤时返回 `None`。
+    pub fn undo_label(&self) -> Option<&str> {
+        self.past.last().map(|snapshot| snapshot.label.as_str())
+    }
+
+    /// 下一次 redo 会重做的那一步的标签；没有可重做步骤时返回 `None`。
+    pub fn redo_label(&self) -> Option<&str> {
+        self.future.last().map(|snapshot| snapshot.label.as_str())
+    }
+
     /// 全清（换一份工程就是换一条历史）。
     pub fn reset(&mut self) {
         self.past.clear();
@@ -273,5 +283,20 @@ mod tests {
         assert_eq!(back, history);
         assert_eq!(back.depth(), 1);
         assert_eq!(back.redo_depth(), 1);
+    }
+
+    #[test]
+    fn undo_redo_标签反映下一步() {
+        let mut history = History::new(8);
+        assert_eq!(history.undo_label(), None);
+        history.push("剃刀", doc(30));
+        assert_eq!(history.undo_label(), Some("剃刀"));
+        assert_eq!(history.redo_label(), None);
+        history.undo(doc(60));
+        assert_eq!(history.undo_label(), None);
+        assert_eq!(history.redo_label(), Some("剃刀"));
+        history.redo(doc(30));
+        assert_eq!(history.undo_label(), Some("剃刀"));
+        assert_eq!(history.redo_label(), None);
     }
 }

@@ -190,7 +190,7 @@
 
 - [A4] status=done phase=T2
   症状: 没有 overlay 渲染阶段，HOST_API_VERSION 停在 1
-  根因: crates/dhampir-timeline/src/host_api.rs:1
+  根因: crates/dhampir-host-protocol/src/lib.rs:1
   验收: overlay 追加在单趟与分段两条路径上（各留用例）；FrameResult 加字段时 HOST_API_VERSION 升到 2
   证据: plan/t2-evidence.md crates/dhampir-worker/tests/overlay.rs docs/host-api.md
 

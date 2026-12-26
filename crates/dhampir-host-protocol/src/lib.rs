@@ -38,8 +38,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layer::{BlendMode, LAYER_SCHEMA_VERSION, TimelineV2};
-use crate::schema::{Frame, Issue, TimebaseDto};
+use dhampir_timeline::layer::{BlendMode, LAYER_SCHEMA_VERSION, TimelineV2};
+use dhampir_timeline::schema::{Frame, Issue, TimebaseDto};
 
 /// `dhampir_demux_samples` 里的一条样本。
 ///
@@ -110,12 +110,25 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// 由**编译期的谓词**推出可推的部分；宿主特有的事实由调用方给。
+    /// 由**编译期的谓词**与**唯一特效注册表**推出可推的部分；宿主特有的事实由调用方给。
     ///
-    /// 特效清单之所以要调用方给：timeline 不能依赖 core（方向是 core → timeline），
-    /// 所以这里读不到特效登记表。这是方向约束，不是偷懒。
-    pub fn new(
-        effects: Vec<String>,
+    /// `effects` 不再由调用方传：它从 [`dhampir_effects::REGISTRY`] 派生 ——
+    /// 能力表与校验表因此是**同一份**数据。
+    pub fn new(max_blur_radius: u32, has_decoder: bool, has_encoder: bool) -> Self {
+        Self::from_registry(
+            dhampir_effects::REGISTRY,
+            max_blur_radius,
+            has_decoder,
+            has_encoder,
+        )
+    }
+
+    /// 同 [`Capabilities::new`]，但用调用方给的注册表（测试 / 自定义注册表用）。
+    ///
+    /// 能力清单仍然由注册表**派生**（不是调用方手写一串 kind）——
+    /// 加一条同管线的特效只需改注册表，`Capabilities.effects` 自动出现它。
+    pub fn from_registry(
+        registry: &[dhampir_effects::EffectSpec],
         max_blur_radius: u32,
         has_decoder: bool,
         has_encoder: bool,
@@ -127,7 +140,7 @@ impl Capabilities {
                 .into_iter()
                 .filter(|mode| mode.is_implemented())
                 .collect(),
-            effects,
+            effects: registry.iter().map(|spec| spec.kind.to_string()).collect(),
             max_blur_radius,
             has_decoder,
             has_encoder,
@@ -248,7 +261,23 @@ pub fn to_json<T: Serialize>(value: &T) -> String {
 ///
 /// 老工程**一个键都不多**：`anchor_bottom` 带 `skip_serializing_if = "is_one_f32_view"`，
 /// 缺省 1.0 不进返回体（与"既有工程逐字节不变"同一口径，有单测钉着）。
-pub const HOST_API_VERSION: u32 = 7;
+///
+/// ## v7 -> v8（N0 命令层）
+///
+/// **导出面**多三条：`dhampir_command_apply` / `dhampir_command_specs` /
+/// `dhampir_editor_state`；**返回体**多 `CommandOutcome` / `EditorStateView` /
+/// `HistoryView`（camelCase）。`rev`：`open` 成功为 0；成功的文档命令 / undo / redo
+/// 各 +1；失败、noop 与 view 不涨。`dhampir_project_edit` 仍是无 rev 参数的低层入口。
+///
+/// 同一批 `project_schema` 1→2：删 `ProjectDoc.view`，`dhampir_project_open` 只认 v2。
+/// 文档形状的变化不属本常量的范围，但同轮发生，记在这里免得对表时对不上。
+///
+/// ## v8 -> v9（N3）
+///
+/// 返回体形状一个键都没动；**导出面多一条** `dhampir_editor_schema` ——
+/// 属性面板 / 关键帧菱形读的 `ElementTypeSpec.props` + `EffectSpec.params`。
+/// 按「导出面变化也是破坏性变更」的口径，版本 +1。
+pub const HOST_API_VERSION: u32 = 9;
 
 /// `dhampir_project_open` 的返回体。
 ///
@@ -284,7 +313,7 @@ impl OpenResult {
 
     /// 从工程文件的校验结果来。**errors 决定 ok，warnings 单独给出** ——
     /// 把警告混进 errors 会让「有提示」看起来像「不能用」。
-    pub fn from_doc_issues(issues: &crate::project::DocIssues) -> Self {
+    pub fn from_doc_issues(issues: &dhampir_timeline::project::DocIssues) -> Self {
         Self {
             parsed: true,
             ok: issues.is_ok(),
@@ -355,8 +384,8 @@ pub struct RectView {
     pub height: f32,
 }
 
-impl From<crate::text_layout::NormalizedRect> for RectView {
-    fn from(rect: crate::text_layout::NormalizedRect) -> Self {
+impl From<dhampir_timeline::text_layout::NormalizedRect> for RectView {
+    fn from(rect: dhampir_timeline::text_layout::NormalizedRect) -> Self {
         Self {
             x: rect.x,
             y: rect.y,
@@ -456,8 +485,8 @@ pub struct TextItemView {
     pub color: [u8; 4],
 }
 
-impl From<crate::text_layout::TextLine> for TextItemView {
-    fn from(line: crate::text_layout::TextLine) -> Self {
+impl From<dhampir_timeline::text_layout::TextLine> for TextItemView {
+    fn from(line: dhampir_timeline::text_layout::TextLine) -> Self {
         // 只服务"没有逐条样式"的老调用方：满不透明、不位移、白色。
         Self {
             text: line.text,
@@ -636,6 +665,450 @@ pub struct AnimQueryResult {
     pub error: Option<String>,
 }
 
+/// 编辑历史的可读状态（`dhampir_editor_state` 与命令回执里的 `history`）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryView {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
+}
+
+/// `dhampir_command_apply` 的回执。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandOutcome {
+    pub ok: bool,
+    pub rev: u32,
+    pub summary: String,
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+    pub history: HistoryView,
+}
+
+/// `dhampir_editor_state` 的返回体。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditorStateView {
+    pub rev: u32,
+    pub history: HistoryView,
+}
+
+// ---------------------------------------------------------------------------
+// S4 — 薄宿主：原先 `timeline_host.rs` 用 `json!` 手拼的公开返回体。
+//
+// 这些形状以前只活在 `json!` 的字面量里 —— 键名没有类型，漏一个键要到 JS 那边
+// 读 `undefined` 才知道。现在它们与 `FrameResult` 等一样是 host_api 的命名 struct，
+// 并进入 `schema/host-api-v9.d.ts`。
+//
+// **`HOST_API_VERSION` 不动**：这里只是把既有形状命名，没有加减任何字段。
+// 键集由 `tests` 里逐键钉住（`json!` 的 BTreeMap 序与 struct 声明序不同，
+// 但 JSON 对象无序；比较一律先 `serde_json::to_value` 再比键集）。
+// ---------------------------------------------------------------------------
+
+/// `dhampir_project_edit` / `dhampir_project_undo` / `dhampir_project_redo` 的回执。
+///
+/// 三个导出共用这一套 `{ok, summary, issues}`：成功时 `summary` 是这一步做了什么
+/// （undo / redo 是「撤销：…」/「重做：…」）、`issues` 为空；失败时 `issues` 至少一条。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditResultView {
+    pub ok: bool,
+    pub summary: String,
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+}
+
+/// `dhampir_project_begin_frame` 回执里的预渲染缓存读数（`cache`）。
+///
+/// **只给人看，不参与任何判定**：建表是惰性的（在 draw 里按 sink 尺寸建），
+/// 所以第一次问时 `enabled` 可能还是 false。`size` 是 `[宽, 高]`，`format` 是
+/// wgpu 纹理格式的 Debug 名（`"Rgba8UnormSrgb"` 之类）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameCacheStatsView {
+    pub requested: bool,
+    pub enabled: bool,
+    pub hits: u64,
+    pub misses: u64,
+    pub stored: u64,
+    pub capacity: usize,
+    pub size: [u32; 2],
+    pub format: String,
+    pub back_seconds: f32,
+    pub forward_seconds: f32,
+}
+
+/// `dhampir_project_begin_frame` 回执里的上传计数（`uploads`，阶段 4 的观测值）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadStatsView {
+    pub reused: u64,
+    pub copied: u64,
+    pub submits: u64,
+    pub skipped: u64,
+}
+
+/// `dhampir_project_begin_frame` 的返回体。
+///
+/// 成功：`{ok, frame, need, reuse, dropped, cached, cache, uploads}`；
+/// 失败：`{ok:false, error, frame:null, need:[], reuse:[], dropped:0}` ——
+/// 失败形状也**键一个都不少**（缺键在 JS 那边是 `undefined.length` 抛异常），
+/// 所以 `frame` 永远是键（null 不是省略），而 `cached` / `cache` / `uploads`
+/// 只在成功形状里出现。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BeginFrameResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub frame: Option<Frame>,
+    pub need: Vec<String>,
+    pub reuse: Vec<String>,
+    pub dropped: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<FrameCacheStatsView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<UploadStatsView>,
+}
+
+impl BeginFrameResult {
+    /// `begin_frame` 的失败形状：**键一个都不少**（见类型说明）。
+    pub fn failed(message: &str) -> Self {
+        Self {
+            ok: false,
+            error: Some(message.to_string()),
+            frame: None,
+            need: Vec::new(),
+            reuse: Vec::new(),
+            dropped: 0,
+            cached: None,
+            cache: None,
+            uploads: None,
+        }
+    }
+}
+
+/// `dhampir_project_text_frame` 清单里的**画法**（`subtitle_style` / `danmaku_style`
+/// 以及每条 `placements[].style`）。
+///
+/// 与 [`TextStyleView`] 的区别：那个是 `dhampir_project_frame` 的 `overlay` 形状
+/// （缺省值省略、不带外圈 / 字体族 / 字重）；这一份是给 JS 栅格化用的画法。
+///
+/// # ⚠️ 两端形状目前漂着（S4 只命名，不修）
+///
+/// wasm 的 `text_frame_style` 发 12 个键（含 `outer_stroke_px` / `outer_stroke_color` /
+/// `family` / `weight`）；worker CLI 的 `text_style_view` 只有 8 个键（自 97ad124
+/// 起就没跟上）。这 4 个字段因此是 `Option`：wasm 填 `Some(...)`（其中 `family` 是
+/// `Option<Option<String>>`：`Some(None)` 序列化成 `null`，与改前的 `json!` 一致），
+/// worker 留 `None` → **不进 JSON**，两边键集都保持原样。要统一成一份 12 键形状
+/// 得升 host_api 版本（跨端形状变更），不在 S4 做。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextFrameStyleView {
+    pub color: [u8; 4],
+    pub outline: bool,
+    pub stroke_px: f32,
+    pub stroke_color: [u8; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_stroke_px: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_stroke_color: Option<[u8; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u32>,
+    pub shadow_color: Option<[u8; 4]>,
+    pub shadow_dx_px: f32,
+    pub shadow_dy_px: f32,
+    pub shadow_blur_px: f32,
+}
+
+/// 高亮分段的一段（`TextItem::parts[]`）：文字 + 已解析的颜色。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextPartView {
+    pub text: String,
+    pub color: [u8; 4],
+}
+
+/// 逐字格子（`TextItem::cells[]`）：每个字的位置 + 这一帧它自己的变换。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextCellView {
+    pub ch: String,
+    pub offset_em: f32,
+    pub advance_em: f32,
+    pub scale: f32,
+    pub rotation_deg: f32,
+    pub offset_x_em: f32,
+    pub offset_y_em: f32,
+}
+
+/// `dhampir_project_text_frame` 的 `items[]`：这一帧要画的字幕行。
+///
+/// 与 `dhampir_project_frame` 的 [`TextItemView`] 相比多了栅格化需要的量
+/// （`dx_px` / `font_ratio` / `scale` / `parts` / `cells`）—— 那一份是「画什么」的
+/// 归一化摘要，这一份是「怎么栅格化」的完整清单。
+///
+/// `style` 只在 worker CLI 的 `subtitle` 输出里出现（它没有帧级样式可回退）；
+/// wasm 的 `text_frame` 把样式放在 `placements[].style` 与 `subtitle_style` /
+/// `danmaku_style` 上，这一项留 `None` 时**不进 JSON**（键集与改前一致）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextFrameItemView {
+    pub text: String,
+    pub rect: RectView,
+    pub opacity: f32,
+    pub dy_px: f32,
+    pub dx_px: f32,
+    pub color: [u8; 4],
+    pub font_ratio: f32,
+    pub scale: f32,
+    pub parts: Vec<TextPartView>,
+    pub cells: Vec<TextCellView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextFrameStyleView>,
+}
+
+/// `dhampir_project_text_frame` 的 `danmaku[]`：一条弹幕条目。
+///
+/// 字段是 [`TextFrameItemView`] 的全套 + 弹幕自己的 `lane` / `enter` / `exit` /
+/// `travel_frames`（**平铺**，不嵌套 —— 形状与改前 `json!` 相同）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DanmakuFrameItemView {
+    pub text: String,
+    pub rect: RectView,
+    pub opacity: f32,
+    pub dy_px: f32,
+    pub dx_px: f32,
+    pub color: [u8; 4],
+    pub font_ratio: f32,
+    pub scale: f32,
+    pub parts: Vec<TextPartView>,
+    pub cells: Vec<TextCellView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<TextFrameStyleView>,
+    pub lane: u32,
+    pub enter: Frame,
+    pub exit: Frame,
+    pub travel_frames: i64,
+}
+
+/// `dhampir_project_text_frame` 的 `placements[]` / `danmaku_placements[]`：
+/// 一条要栅格化的字 + 目标像素落点。
+///
+/// `x` / `y` 允许为负（位图左上角在画面外）；`border_px` 是共享几何算好的描边宽度。
+/// 弹幕条目多带 `lane` / `enter` / `exit` 三个键（字幕没有）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextPlacementView {
+    pub text: String,
+    pub rect: RectView,
+    pub x: i32,
+    pub y: i32,
+    pub bitmap_width: u32,
+    pub bitmap_height: u32,
+    pub font_px: u32,
+    pub opacity: f32,
+    pub border_px: u32,
+    pub color: [u8; 4],
+    pub scale: f32,
+    pub style: TextFrameStyleView,
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<Frame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Frame>,
+}
+
+/// `dhampir_project_text_frame` 的返回体（成功形状）。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextFrameResult {
+    pub frame: Frame,
+    pub sequence: [u32; 2],
+    pub target: [u32; 2],
+    pub subtitle_assets: usize,
+    pub items: Vec<TextFrameItemView>,
+    pub danmaku: Vec<DanmakuFrameItemView>,
+    pub placements: Vec<TextPlacementView>,
+    pub danmaku_placements: Vec<TextPlacementView>,
+    pub subtitle_style: Option<TextFrameStyleView>,
+    pub danmaku_style: Option<TextFrameStyleView>,
+    pub dropped_lines: usize,
+    pub dropped_danmaku: usize,
+    pub unplaced_lines: usize,
+    pub unplaced_danmaku: usize,
+    pub issues: Vec<Issue>,
+}
+
+/// `dhampir_project_text_frame` 的失败形状（没载入工程 / 宿主没 attach）。
+///
+/// 它与成功形状**不是同一套键**：没有 `sequence` / `target` / `subtitle_style` /
+/// `danmaku_style`，却保留着 v1 时代的 `color` / `outline` 两个 null 键。
+/// 这不是笔误 —— 改键集是破坏性改动（host_api 8 不升版本），所以原样收进类型。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextFrameErrorView {
+    pub frame: Frame,
+    pub error: String,
+    pub subtitle_assets: usize,
+    pub items: Vec<TextFrameItemView>,
+    pub danmaku: Vec<DanmakuFrameItemView>,
+    pub placements: Vec<TextPlacementView>,
+    pub danmaku_placements: Vec<TextPlacementView>,
+    pub color: Option<[u8; 4]>,
+    pub outline: Option<bool>,
+    pub dropped_lines: usize,
+    pub dropped_danmaku: usize,
+    pub unplaced_lines: usize,
+    pub unplaced_danmaku: usize,
+    pub issues: Vec<Issue>,
+}
+
+impl TextFrameErrorView {
+    /// 失败形状：数组为空、计数为 0、`color` / `outline` 为 null。
+    pub fn failed(frame: Frame, message: &str) -> Self {
+        Self {
+            frame,
+            error: message.to_string(),
+            subtitle_assets: 0,
+            items: Vec::new(),
+            danmaku: Vec::new(),
+            placements: Vec::new(),
+            danmaku_placements: Vec::new(),
+            color: None,
+            outline: None,
+            dropped_lines: 0,
+            dropped_danmaku: 0,
+            unplaced_lines: 0,
+            unplaced_danmaku: 0,
+            issues: Vec::new(),
+        }
+    }
+}
+
+/// `dhampir_project_set_subtitles` 的返回体。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetSubtitlesResult {
+    pub ok: bool,
+    pub asset: String,
+    pub cues: usize,
+    pub skipped: usize,
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+}
+
+// ---------------------------------------------------------------------------
+// 两宿主共用的 core → 视图转换宏
+//
+// 为什么是宏而不是 `From`：`dhampir-host-protocol` 不许依赖 `dhampir-core`
+// （`scripts/check-dep-graph.mjs`），`dhampir-core` 也不许依赖它。宏在**调用方**展开 ——
+// 那里同时看得见两边；字段映射只写这一份，wasm 与 worker 就不会各写一份然后漂开。
+// ---------------------------------------------------------------------------
+
+/// 从 `dhampir_core::overlay::TextStyle` 的字段构造 [`TextFrameStyleView`]（wasm 的 12 键画法）。
+///
+/// worker 的 8 键画法是在此基础上把 4 个 `Option` 字段覆盖成 `None`（见该类型说明）。
+#[macro_export]
+macro_rules! text_frame_style_view {
+    ($style:expr) => {
+        $crate::TextFrameStyleView {
+            color: $style.color,
+            outline: $style.outline,
+            stroke_px: $style.stroke_px,
+            stroke_color: $style.stroke_color,
+            outer_stroke_px: ::core::option::Option::Some($style.outer_stroke_px),
+            outer_stroke_color: ::core::option::Option::Some($style.outer_stroke_color),
+            family: ::core::option::Option::Some($style.family.clone()),
+            weight: ::core::option::Option::Some($style.weight),
+            shadow_color: $style.shadow_color,
+            shadow_dx_px: $style.shadow_dx_px,
+            shadow_dy_px: $style.shadow_dy_px,
+            shadow_blur_px: $style.shadow_blur_px,
+        }
+    };
+}
+
+/// 从 `dhampir_core::overlay::TextItem` 构造 [`TextFrameItemView`]（`style` 留 `None`）。
+///
+/// 逐条颜色 / 缩放 / 高亮分段 / 逐字格子都要带上 —— 它们是两端对拍的依据。
+#[macro_export]
+macro_rules! text_frame_item_view {
+    ($item:expr) => {
+        $crate::TextFrameItemView {
+            text: $item.text.clone(),
+            rect: $item.rect.into(),
+            opacity: $item.opacity,
+            dy_px: $item.dy_px,
+            dx_px: $item.dx_px,
+            color: $item.color,
+            font_ratio: $item.font_ratio,
+            scale: $item.scale,
+            parts: $item
+                .parts
+                .iter()
+                .map(|part| $crate::TextPartView {
+                    text: part.text.clone(),
+                    color: part.color,
+                })
+                .collect(),
+            cells: $item
+                .cells
+                .iter()
+                .map(|cell| $crate::TextCellView {
+                    ch: cell.ch.to_string(),
+                    offset_em: cell.offset_em,
+                    advance_em: cell.advance_em,
+                    scale: cell.scale,
+                    rotation_deg: cell.rotation_deg,
+                    offset_x_em: cell.offset_x_em,
+                    offset_y_em: cell.offset_y_em,
+                })
+                .collect(),
+            style: ::core::option::Option::None,
+        }
+    };
+}
+
+/// 从 `dhampir_core::overlay::DanmakuTextItem` 构造 [`DanmakuFrameItemView`]。
+///
+/// 弹幕不做横向抖动 / 逐字 / 高亮分段 / 缩放（`DanmakuTextItem` 上没有那些字段）：
+/// `dx_px = 0.0`、`scale = 1.0`、`parts` / `cells` 为空 —— 与改前的手拼字面量一致。
+#[macro_export]
+macro_rules! danmaku_frame_item_view {
+    ($item:expr) => {
+        $crate::DanmakuFrameItemView {
+            text: $item.text.clone(),
+            rect: $item.rect.into(),
+            opacity: $item.opacity,
+            dy_px: $item.dy_px,
+            dx_px: 0.0,
+            color: $item.color,
+            font_ratio: $item.font_ratio,
+            scale: 1.0,
+            parts: ::std::vec::Vec::new(),
+            cells: ::std::vec::Vec::new(),
+            style: ::core::option::Option::None,
+            lane: $item.lane,
+            enter: $item.enter,
+            exit: $item.exit,
+            travel_frames: $item.travel_frames,
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,11 +1201,11 @@ mod tests {
     }
 
     /// 版本常量与 docs/host-api.md 那一行由 scripts/api-surface.mjs 比对；
-    /// 这里再钉一遍**这一版是 7** —— 免得有人改了形状却忘了升版本，
+    /// 这里再钉一遍**这一版是 9** —— 免得有人改了形状却忘了升版本，
     /// 而「忘了升」正是版本号要防的那件事。
     #[test]
-    fn 文字纵向锚把版本推到七() {
-        assert_eq!(HOST_API_VERSION, 7);
+    fn 属性面板把版本推到九() {
+        assert_eq!(HOST_API_VERSION, 9);
     }
 
     /// ⚠️ `anchor_bottom` 缺省（1.0）时**不许进返回体** ——
@@ -789,7 +1262,7 @@ mod tests {
     #[test]
     fn 工程文件校验有警告时_ok_仍为真_但警告要出现() {
         // 「有提示」不该看起来像「不能用」。
-        let issues = crate::project::DocIssues {
+        let issues = dhampir_timeline::project::DocIssues {
             errors: Vec::new(),
             warnings: vec![Issue::new(
                 "unused_asset",
@@ -809,7 +1282,7 @@ mod tests {
 
     #[test]
     fn 工程文件校验有错时_ok_为假() {
-        let issues = crate::project::DocIssues {
+        let issues = dhampir_timeline::project::DocIssues {
             errors: vec![Issue::new("nope", "p", "m".to_string())],
             warnings: Vec::new(),
         };
@@ -1151,7 +1624,7 @@ mod tests {
     /// 矩形与文本行的字段是**逐字段对应**的：换名或漏字段都在这条上红。
     #[test]
     fn 矩形与文本行逐字段对应() {
-        use crate::text_layout::{NormalizedRect, TextLine};
+        use dhampir_timeline::text_layout::{NormalizedRect, TextLine};
         let rect = NormalizedRect {
             x: 0.125,
             y: 0.75,
@@ -1276,23 +1749,23 @@ mod tests {
         // **不是手写的清单** —— 手写一份一定会与渲染器漂开。
         // 第 31 轮起是全部 9 条（后 5 条走读回型回路，见 D13）—— 但"走哪条路"是另一回事：
         // 那条区分由 `uses_fixed_equation` 表达，能力清单只回答"能不能画"。
-        let caps = Capabilities::new(Vec::new(), 16, false, false);
+        let caps = Capabilities::new(16, false, false);
         assert_eq!(caps.blend_modes, BlendMode::ALL.to_vec());
         assert_eq!(caps.timeline_versions, vec![LAYER_SCHEMA_VERSION]);
     }
 
     #[test]
     fn 对端版本不认就只报一条() {
-        let caps = Capabilities::new(Vec::new(), 16, false, false);
+        let caps = Capabilities::new(16, false, false);
         let mut timeline = TimelineV2 {
             schema: 99,
-            timebase: crate::schema::TimebaseDto { num: 60, den: 1 },
+            timebase: dhampir_timeline::schema::TimebaseDto { num: 60, den: 1 },
             markers: Vec::new(),
             tracks: Vec::new(),
         };
-        timeline.tracks.push(crate::layer::TrackV2 {
+        timeline.tracks.push(dhampir_timeline::layer::TrackV2 {
             id: "v".to_string(),
-            kind: crate::schema::TrackKind::Video,
+            kind: dhampir_timeline::schema::TrackKind::Video,
             layers: Vec::new(),
             subtitle: None,
             danmaku: None,
@@ -1305,12 +1778,12 @@ mod tests {
 
     #[test]
     fn 预检能指出是对端的哪一项不支持() {
-        let mut layer = crate::layer::Layer {
+        let mut layer = dhampir_timeline::layer::Layer {
             backdrop_effects: Vec::new(),
             id: "l1".to_string(),
             start: 0,
             end: 10,
-            transform: crate::layer::TransformV2::default(),
+            transform: dhampir_timeline::layer::TransformV2::default(),
             opacity: 1.0,
             blend: BlendMode::Overlay, // 对端不支持
             corner_radius: 0.0,
@@ -1319,16 +1792,16 @@ mod tests {
             shadow: None,
             enabled: true,
             gain: 1.0,
-            recorded: crate::layer::Recorded::default(),
+            recorded: dhampir_timeline::layer::Recorded::default(),
             source: None,
             loop_source: false,
             effects: vec![
-                crate::schema::Effect {
+                dhampir_timeline::schema::Effect {
                     kind: "gaussian_blur".to_string(),
                     params: std::collections::BTreeMap::from([("radius".to_string(), 64.0_f32)]),
                     ..Default::default()
                 },
-                crate::schema::Effect {
+                dhampir_timeline::schema::Effect {
                     kind: "vignette".to_string(), // 对端没有这个特效
                     params: std::collections::BTreeMap::new(),
                     ..Default::default()
@@ -1340,11 +1813,11 @@ mod tests {
         layer.blend = BlendMode::Overlay;
         let timeline = TimelineV2 {
             schema: LAYER_SCHEMA_VERSION,
-            timebase: crate::schema::TimebaseDto { num: 60, den: 1 },
+            timebase: dhampir_timeline::schema::TimebaseDto { num: 60, den: 1 },
             markers: Vec::new(),
-            tracks: vec![crate::layer::TrackV2 {
+            tracks: vec![dhampir_timeline::layer::TrackV2 {
                 id: "v".to_string(),
-                kind: crate::schema::TrackKind::Video,
+                kind: dhampir_timeline::schema::TrackKind::Video,
                 layers: vec![layer],
                 subtitle: None,
                 danmaku: None,
@@ -1352,7 +1825,8 @@ mod tests {
             }],
         };
         // 对端：支持模糊但半径上限只有 16；没有 vignette。
-        let mut caps = Capabilities::new(vec!["gaussian_blur".to_string()], 16, true, true);
+        let blur_only = [dhampir_effects::GAUSSIAN_BLUR];
+        let mut caps = Capabilities::from_registry(&blur_only, 16, true, true);
         // **模拟一个旧对端**：第 31 轮起本仓 9 条混合模式都能画，所以"对端不支持某条"
         // 只能由"它声明得少"来表达（真实世界里就是对方版本旧）。
         caps.blend_modes.truncate(4);
@@ -1378,12 +1852,413 @@ mod tests {
     fn 对端全支持时预检是空的() {
         let timeline = TimelineV2 {
             schema: LAYER_SCHEMA_VERSION,
-            timebase: crate::schema::TimebaseDto { num: 60, den: 1 },
+            timebase: dhampir_timeline::schema::TimebaseDto { num: 60, den: 1 },
             markers: Vec::new(),
             tracks: Vec::new(),
         };
-        let caps = Capabilities::new(vec!["gaussian_blur".to_string()], 16, true, true);
+        let caps = Capabilities::new(16, true, true);
         assert!(precheck(&timeline, &caps).is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // S4 — 原先 `timeline_host.rs` 用 `json!` 手拼的 12 个公开返回体。
+    // 这里把它们的**键集**钉住：加 / 减字段 = 改 host_api 形状 = 升版本。
+    // ------------------------------------------------------------------
+
+    fn wasm_style() -> TextFrameStyleView {
+        TextFrameStyleView {
+            color: [255, 255, 255, 255],
+            outline: true,
+            stroke_px: 2.0,
+            stroke_color: [0, 0, 0, 255],
+            outer_stroke_px: Some(0.0),
+            outer_stroke_color: Some([255, 255, 255, 255]),
+            family: Some(None),
+            weight: Some(400),
+            shadow_color: None,
+            shadow_dx_px: 0.0,
+            shadow_dy_px: 0.0,
+            shadow_blur_px: 0.0,
+        }
+    }
+
+    fn one_rect() -> RectView {
+        RectView {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.4,
+        }
+    }
+
+    #[test]
+    fn 编辑回执的键集是_ok_summary_issues() {
+        let value = serde_json::to_value(&EditResultView {
+            ok: false,
+            summary: String::new(),
+            issues: vec![Issue::new("x", "y", "z".to_string())],
+        })
+        .unwrap();
+        assert_eq!(keys(&value), sorted(&["issues", "ok", "summary"]));
+        assert_eq!(
+            keys(&value["issues"][0]),
+            sorted(&["code", "path", "message"])
+        );
+    }
+
+    #[test]
+    fn begin_frame_回执的成功与失败形状键集都是钉死的() {
+        let cache = FrameCacheStatsView {
+            requested: true,
+            enabled: false,
+            hits: 1,
+            misses: 2,
+            stored: 3,
+            capacity: 4,
+            size: [320, 180],
+            format: "Rgba8UnormSrgb".to_string(),
+            back_seconds: 2.0,
+            forward_seconds: 3.0,
+        };
+        let ok = BeginFrameResult {
+            ok: true,
+            error: None,
+            frame: Some(42),
+            need: vec!["a".to_string()],
+            reuse: Vec::new(),
+            dropped: 0,
+            cached: Some(true),
+            cache: Some(cache),
+            uploads: Some(UploadStatsView {
+                reused: 1,
+                copied: 2,
+                submits: 3,
+                skipped: 4,
+            }),
+        };
+        let value = serde_json::to_value(&ok).unwrap();
+        assert_eq!(
+            keys(&value),
+            sorted(&[
+                "ok", "frame", "need", "reuse", "dropped", "cached", "cache", "uploads"
+            ])
+        );
+        assert_eq!(
+            keys(&value["cache"]),
+            sorted(&[
+                "requested",
+                "enabled",
+                "hits",
+                "misses",
+                "stored",
+                "capacity",
+                "size",
+                "format",
+                "back_seconds",
+                "forward_seconds"
+            ])
+        );
+        assert_eq!(
+            keys(&value["uploads"]),
+            sorted(&["reused", "copied", "submits", "skipped"])
+        );
+        assert_eq!(value["frame"], serde_json::json!(42));
+
+        let failed = serde_json::to_value(&BeginFrameResult::failed("boom")).unwrap();
+        assert_eq!(
+            keys(&failed),
+            sorted(&["ok", "error", "frame", "need", "reuse", "dropped"])
+        );
+        assert_eq!(failed["frame"], serde_json::Value::Null);
+        assert_eq!(failed["ok"], serde_json::json!(false));
+        assert!(failed.get("cached").is_none());
+    }
+
+    #[test]
+    fn text_frame_成功形状的键集是钉死的() {
+        let style = wasm_style();
+        let item = TextFrameItemView {
+            text: "hi".to_string(),
+            rect: one_rect(),
+            opacity: 1.0,
+            dy_px: 0.0,
+            dx_px: 0.0,
+            color: [255, 255, 255, 255],
+            font_ratio: 0.05,
+            scale: 1.0,
+            parts: Vec::new(),
+            cells: Vec::new(),
+            style: None,
+        };
+        let danmaku = DanmakuFrameItemView {
+            text: "hi".to_string(),
+            rect: one_rect(),
+            opacity: 1.0,
+            dy_px: 0.0,
+            dx_px: 0.0,
+            color: [255, 255, 255, 255],
+            font_ratio: 0.05,
+            scale: 1.0,
+            parts: Vec::new(),
+            cells: Vec::new(),
+            style: None,
+            lane: 0,
+            enter: 0,
+            exit: 10,
+            travel_frames: 60,
+        };
+        let placement = TextPlacementView {
+            text: "hi".to_string(),
+            rect: one_rect(),
+            x: 0,
+            y: 0,
+            bitmap_width: 320,
+            bitmap_height: 20,
+            font_px: 16,
+            opacity: 1.0,
+            border_px: 4,
+            color: [255, 255, 255, 255],
+            scale: 1.0,
+            style: style.clone(),
+            visible: true,
+            lane: None,
+            enter: None,
+            exit: None,
+        };
+        let result = TextFrameResult {
+            frame: 0,
+            sequence: [320, 180],
+            target: [320, 180],
+            subtitle_assets: 1,
+            items: vec![item],
+            danmaku: vec![danmaku],
+            placements: vec![placement.clone()],
+            danmaku_placements: vec![TextPlacementView {
+                lane: Some(0),
+                enter: Some(0),
+                exit: Some(10),
+                ..placement
+            }],
+            subtitle_style: Some(style),
+            danmaku_style: None,
+            dropped_lines: 0,
+            dropped_danmaku: 0,
+            unplaced_lines: 0,
+            unplaced_danmaku: 0,
+            issues: Vec::new(),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            keys(&value),
+            sorted(&[
+                "frame",
+                "sequence",
+                "target",
+                "subtitle_assets",
+                "items",
+                "danmaku",
+                "placements",
+                "danmaku_placements",
+                "subtitle_style",
+                "danmaku_style",
+                "dropped_lines",
+                "dropped_danmaku",
+                "unplaced_lines",
+                "unplaced_danmaku",
+                "issues"
+            ])
+        );
+        assert_eq!(
+            keys(&value["items"][0]),
+            sorted(&[
+                "text",
+                "rect",
+                "opacity",
+                "dy_px",
+                "dx_px",
+                "color",
+                "font_ratio",
+                "scale",
+                "parts",
+                "cells"
+            ])
+        );
+        assert!(
+            value["items"][0].get("style").is_none(),
+            "wasm 的 items 不带 style"
+        );
+        assert_eq!(
+            keys(&value["danmaku"][0]),
+            sorted(&[
+                "text",
+                "rect",
+                "opacity",
+                "dy_px",
+                "dx_px",
+                "color",
+                "font_ratio",
+                "scale",
+                "parts",
+                "cells",
+                "lane",
+                "enter",
+                "exit",
+                "travel_frames"
+            ])
+        );
+        assert_eq!(
+            keys(&value["placements"][0]),
+            sorted(&[
+                "text",
+                "rect",
+                "x",
+                "y",
+                "bitmap_width",
+                "bitmap_height",
+                "font_px",
+                "opacity",
+                "border_px",
+                "color",
+                "scale",
+                "style",
+                "visible"
+            ])
+        );
+        assert_eq!(
+            keys(&value["danmaku_placements"][0]),
+            sorted(&[
+                "text",
+                "rect",
+                "x",
+                "y",
+                "bitmap_width",
+                "bitmap_height",
+                "font_px",
+                "opacity",
+                "border_px",
+                "color",
+                "scale",
+                "style",
+                "visible",
+                "lane",
+                "enter",
+                "exit"
+            ])
+        );
+        assert_eq!(
+            keys(&value["subtitle_style"]),
+            sorted(&[
+                "color",
+                "outline",
+                "stroke_px",
+                "stroke_color",
+                "outer_stroke_px",
+                "outer_stroke_color",
+                "family",
+                "weight",
+                "shadow_color",
+                "shadow_dx_px",
+                "shadow_dy_px",
+                "shadow_blur_px"
+            ])
+        );
+        assert_eq!(value["danmaku_style"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn text_frame_失败形状的键集是钉死的() {
+        let value =
+            serde_json::to_value(&TextFrameErrorView::failed(7, "还没有载入通过校验的工程"))
+                .unwrap();
+        assert_eq!(
+            keys(&value),
+            sorted(&[
+                "frame",
+                "error",
+                "subtitle_assets",
+                "items",
+                "danmaku",
+                "placements",
+                "danmaku_placements",
+                "color",
+                "outline",
+                "dropped_lines",
+                "dropped_danmaku",
+                "unplaced_lines",
+                "unplaced_danmaku",
+                "issues"
+            ])
+        );
+        assert_eq!(value["color"], serde_json::Value::Null);
+        assert_eq!(value["outline"], serde_json::Value::Null);
+        assert_eq!(value["items"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn 字幕解析回执的键集是钉死的() {
+        let value = serde_json::to_value(&SetSubtitlesResult {
+            ok: true,
+            asset: "s.srt".to_string(),
+            cues: 3,
+            skipped: 1,
+            issues: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            keys(&value),
+            sorted(&["ok", "asset", "cues", "skipped", "issues"])
+        );
+    }
+
+    #[test]
+    fn 样式漂移用_optional_字段保形_wasm_12_键_worker_8_键() {
+        let wasm = serde_json::to_value(wasm_style()).unwrap();
+        assert_eq!(
+            keys(&wasm),
+            sorted(&[
+                "color",
+                "outline",
+                "stroke_px",
+                "stroke_color",
+                "outer_stroke_px",
+                "outer_stroke_color",
+                "family",
+                "weight",
+                "shadow_color",
+                "shadow_dx_px",
+                "shadow_dy_px",
+                "shadow_blur_px"
+            ])
+        );
+        assert_eq!(
+            wasm["family"],
+            serde_json::Value::Null,
+            "family 的 null 也在"
+        );
+
+        // worker 的 8 键：4 个漂移字段留 None ⇒ 不进 JSON。
+        let worker = serde_json::to_value(TextFrameStyleView {
+            outer_stroke_px: None,
+            outer_stroke_color: None,
+            family: None,
+            weight: None,
+            ..wasm_style()
+        })
+        .unwrap();
+        assert_eq!(
+            keys(&worker),
+            sorted(&[
+                "color",
+                "outline",
+                "stroke_px",
+                "stroke_color",
+                "shadow_color",
+                "shadow_dx_px",
+                "shadow_dy_px",
+                "shadow_blur_px"
+            ])
+        );
+        assert!(worker.get("outer_stroke_px").is_none());
     }
 }
 
@@ -2002,5 +2877,165 @@ mod export_tests {
             .collect();
         keys.sort_unstable();
         assert_eq!(keys, vec!["code", "message", "path"], "要复用 Issue 的形状");
+    }
+
+    #[test]
+    fn 命令回执与编辑状态的形状是_camel_case() {
+        let history = HistoryView {
+            can_undo: true,
+            can_redo: false,
+            undo_label: Some("剃刀".to_string()),
+            redo_label: None,
+        };
+        let history_value = serde_json::to_value(&history).unwrap();
+        assert_eq!(history_value["canUndo"], true);
+        assert_eq!(history_value["canRedo"], false);
+        assert_eq!(history_value["undoLabel"], "剃刀");
+        assert!(history_value.get("redoLabel").is_none());
+        assert!(history_value.get("undo_label").is_none());
+
+        let outcome = CommandOutcome {
+            ok: true,
+            rev: 3,
+            summary: "split".to_string(),
+            issues: Vec::new(),
+            history: history.clone(),
+        };
+        let mut outcome_keys: Vec<String> = serde_json::to_value(&outcome)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        outcome_keys.sort_unstable();
+        assert_eq!(
+            outcome_keys,
+            vec!["history", "issues", "ok", "rev", "summary"]
+        );
+        let state = EditorStateView { rev: 3, history };
+        let mut state_keys: Vec<String> = serde_json::to_value(&state)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        state_keys.sort_unstable();
+        assert_eq!(state_keys, vec!["history", "rev"]);
+    }
+}
+
+// ============================================================================
+// S2：效果注册表单源 —— 测试用 registry 里加一条同管线特效即可生效
+// ============================================================================
+
+#[cfg(test)]
+mod s2_effect_registry_tests {
+    use super::*;
+    use dhampir_effects::{EffectPipeline, EffectSlot, EffectSpace, EffectSpec, SlotCombine};
+    use dhampir_timeline::layer::{
+        LAYER_SCHEMA_VERSION, Layer, Recorded, TimelineV2, TrackV2, TransformV2,
+    };
+    use dhampir_timeline::project::{shell_from_timeline, validate_project_doc_with};
+    use dhampir_timeline::schema::{Effect, TimebaseDto, TrackKind};
+
+    const DUMMY: EffectSpec = EffectSpec {
+        kind: "dummy_color_adjust",
+        title: "测试用色彩调整",
+        menu_group: "测试",
+        params: &[dhampir_effects::ParamSpec {
+            id: "amount",
+            label: "强度",
+            ty: dhampir_effects::ParamType::Float,
+            min: Some(0.0),
+            max: Some(1.0),
+            default: 0.5,
+            step: 0.01,
+            group: "测试",
+            animatable: true,
+            unit: None,
+        }],
+        space: EffectSpace::Source,
+        pipeline: EffectPipeline::ColorAdjust,
+        window_default: None,
+        slots: &[EffectSlot {
+            param: "amount",
+            slot: "dummy_amount",
+            combine: SlotCombine::Add,
+            write_only_on_win: false,
+        }],
+    };
+
+    fn dummy_registry() -> Vec<EffectSpec> {
+        let mut registry = dhampir_effects::REGISTRY.to_vec();
+        registry.push(DUMMY);
+        registry
+    }
+
+    #[test]
+    fn 自定义注册表里的一条同管线特效会被校验接受并出现在能力里() {
+        // 只改注册表数据：`render/timeline.rs` 一行不改（ColorAdjust 管线早已接上）。
+        let registry = dummy_registry();
+        let layer = Layer {
+            backdrop_effects: Vec::new(),
+            id: "l1".to_string(),
+            start: 0,
+            end: 10,
+            transform: TransformV2::default(),
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            corner_radius: 0.0,
+            clip: None,
+            mask: None,
+            shadow: None,
+            enabled: true,
+            gain: 1.0,
+            recorded: Recorded::default(),
+            source: None,
+            loop_source: false,
+            effects: vec![Effect {
+                kind: "dummy_color_adjust".to_string(),
+                params: [("amount".to_string(), 0.5)].into_iter().collect(),
+                ..Default::default()
+            }],
+            transition_in: None,
+            keyframes: Vec::new(),
+        };
+        let timeline = TimelineV2 {
+            schema: LAYER_SCHEMA_VERSION,
+            timebase: TimebaseDto { num: 60, den: 1 },
+            markers: Vec::new(),
+            tracks: vec![TrackV2 {
+                id: "v".to_string(),
+                kind: TrackKind::Video,
+                layers: vec![layer],
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
+            }],
+        };
+        let doc = shell_from_timeline(timeline);
+
+        let issues = validate_project_doc_with(&doc, &registry);
+        assert!(
+            issues.is_ok(),
+            "注册表里的 dummy 应当被接受：{:?}",
+            issues.errors
+        );
+        // 反向：默认注册表（没有 dummy）仍然会报 unknown_effect。
+        assert!(
+            validate_project_doc_with(&doc, dhampir_effects::REGISTRY)
+                .errors
+                .iter()
+                .any(|issue| issue.code == "unknown_effect")
+        );
+
+        let caps = Capabilities::from_registry(&registry, 16, false, false);
+        assert!(
+            caps.effects.iter().any(|kind| kind == "dummy_color_adjust"),
+            "Capabilities.effects 应当从注册表派生：{:?}",
+            caps.effects
+        );
     }
 }

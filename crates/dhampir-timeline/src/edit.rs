@@ -25,10 +25,10 @@
 //!   最容易被漏掉、而且漏了以后"画面看起来完全正常"的一处。
 //!   source_in **不动**：它是素材自己的帧号，与序列帧率无关。
 
-use crate::layer::{Layer, source_frame_at_rate};
+use crate::layer::{Layer, TrackV2, source_frame_at_rate};
 use crate::project::ProjectDoc;
 use crate::project::validate_project_doc;
-use crate::schema::{Easing, EffectSpec, Frame, Issue, Keyframe, TimebaseDto};
+use crate::schema::{Easing, Frame, Issue, Keyframe, TimebaseDto};
 
 /// 一次编辑的结果。
 #[derive(Debug, Clone, PartialEq)]
@@ -83,8 +83,8 @@ pub struct InsertRequest {
 }
 
 /// 把候选工程交出去：过了就返回它，没过就把原样的还回去。
-fn commit(original: &ProjectDoc, candidate: ProjectDoc, effects: &[EffectSpec]) -> EditOutcome {
-    let issues = validate_project_doc(&candidate, effects);
+fn commit(original: &ProjectDoc, candidate: ProjectDoc) -> EditOutcome {
+    let issues = validate_project_doc(&candidate);
     let mut all = issues.errors.clone();
     all.extend(issues.warnings.clone());
     if issues.is_ok() {
@@ -161,11 +161,7 @@ fn no_such_layer(doc: &ProjectDoc, layer_id: &str) -> EditOutcome {
 ///
 /// 轨道内**不许重叠** —— 是覆盖还是插入是两件事，而契约现在只表达得了前者。
 /// 重叠会被契约层报 layer_overlap，操作整体不生效。
-pub fn insert_reference(
-    doc: &ProjectDoc,
-    effects: &[EffectSpec],
-    request: &InsertRequest,
-) -> EditOutcome {
+pub fn insert_reference(doc: &ProjectDoc, request: &InsertRequest) -> EditOutcome {
     if request.length <= 0 {
         return EditOutcome {
             doc: doc.clone(),
@@ -231,7 +227,7 @@ pub fn insert_reference(
     candidate.timeline.tracks[track_index]
         .layers
         .sort_by_key(|layer| layer.start);
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!(
             "在轨道 {} 的第 {} 帧放入 {}（{} 帧）",
@@ -242,13 +238,7 @@ pub fn insert_reference(
 }
 
 /// 修剪一个元素的边缘。
-pub fn trim(
-    doc: &ProjectDoc,
-    effects: &[EffectSpec],
-    layer_id: &str,
-    edge: TrimEdge,
-    to_frame: Frame,
-) -> EditOutcome {
+pub fn trim(doc: &ProjectDoc, layer_id: &str, edge: TrimEdge, to_frame: Frame) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
         return no_such_layer(doc, layer_id);
     };
@@ -300,7 +290,7 @@ pub fn trim(
             layer.start = to_frame;
         }
     }
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("修剪元素 {layer_id} 到 {to_frame}");
     }
@@ -330,12 +320,7 @@ fn seam_easing(keys: &[Keyframe], cut: Frame) -> Easing {
 /// **关键帧**：两半各自补一个切缝上的键，好让拼接处的画面接得上。
 /// 承诺的边界见下面的注释与 `plan/t4-design.md` 3.3 —— 切缝两帧与两端点恒精确，
 /// 但不承诺逐帧精确。
-pub fn split(
-    doc: &ProjectDoc,
-    effects: &[EffectSpec],
-    layer_id: &str,
-    at_frame: Frame,
-) -> EditOutcome {
+pub fn split(doc: &ProjectDoc, layer_id: &str, at_frame: Frame) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
         return no_such_layer(doc, layer_id);
     };
@@ -483,7 +468,7 @@ pub fn split(
     layers.push(right);
     layers.sort_by_key(|layer| layer.start);
 
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("在 {at_frame} 处把 {layer_id} 切成两段（新元素 {right_id}）");
     }
@@ -493,7 +478,6 @@ pub fn split(
 /// 移动一个元素（换起点、可选换轨）。移动**不**推动别人 —— 那是波纹的活。
 pub fn move_layer(
     doc: &ProjectDoc,
-    effects: &[EffectSpec],
     layer_id: &str,
     to_start: Frame,
     to_track: Option<&str>,
@@ -535,7 +519,7 @@ pub fn move_layer(
     candidate.timeline.tracks[target_track]
         .layers
         .sort_by_key(|layer| layer.start);
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("把 {layer_id} 移到第 {to_start} 帧");
     }
@@ -543,12 +527,7 @@ pub fn move_layer(
 }
 
 /// 删除一个元素。ripple 为真时，**同一条轨道上后面的元素整体左移**被删掉的时长。
-pub fn remove(
-    doc: &ProjectDoc,
-    effects: &[EffectSpec],
-    layer_id: &str,
-    ripple: bool,
-) -> EditOutcome {
+pub fn remove(doc: &ProjectDoc, layer_id: &str, ripple: bool) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
         return no_such_layer(doc, layer_id);
     };
@@ -565,13 +544,493 @@ pub fn remove(
             }
         }
     }
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = if ripple {
             format!("删除 {layer_id}，后面的元素左移 {gap} 帧")
         } else {
             format!("删除 {layer_id}，留下 {gap} 帧的空档")
         };
+    }
+    outcome
+}
+
+/// 粘贴剪贴板层（N4）：把整组层对齐到 `at` 帧，放到 `track_id` 轨上。
+///
+/// * 只认**同一 timebase**：与当前文档不一致时直接拒绝，不做换算。
+/// * 只改 `id` / `start` / `end`；效果、关键帧、转场、标记等字段原样带过。
+/// * 新 id 用 `unique_id`（全局唯一）；同轨重叠 / 未知素材由 `commit` 的整文档校验拒绝。
+pub fn paste_layers(
+    doc: &ProjectDoc,
+    layers: &[Layer],
+    timebase: &TimebaseDto,
+    track_id: &str,
+    at: Frame,
+) -> EditOutcome {
+    if layers.is_empty() {
+        return reject(
+            doc,
+            "empty_clipboard",
+            "clipboard.layers",
+            "剪贴板里没有可粘贴的层".to_string(),
+        );
+    }
+    if timebase.num != doc.timeline.timebase.num || timebase.den != doc.timeline.timebase.den {
+        return reject(
+            doc,
+            "timebase_mismatch",
+            "clipboard.timebase",
+            format!(
+                "剪贴板时基 {}/{} 与当前文档 {}/{} 不一致（不做换算）",
+                timebase.num, timebase.den, doc.timeline.timebase.num, doc.timeline.timebase.den
+            ),
+        );
+    }
+    let Some(track_index) = doc
+        .timeline
+        .tracks
+        .iter()
+        .position(|track| track.id == track_id)
+    else {
+        return reject(
+            doc,
+            "no_such_track",
+            "clipboard.track",
+            format!("没有这条轨道：{track_id}"),
+        );
+    };
+    let min_start = layers.iter().map(|layer| layer.start).min().unwrap_or(0);
+    let shift = at - min_start;
+    let mut candidate = doc.clone();
+    for layer in layers {
+        let mut pasted = layer.clone();
+        pasted.id = unique_id(&candidate, &layer.id);
+        pasted.start = layer.start.saturating_add(shift);
+        pasted.end = layer.end.saturating_add(shift);
+        candidate.timeline.tracks[track_index].layers.push(pasted);
+    }
+    candidate.timeline.tracks[track_index]
+        .layers
+        .sort_by_key(|layer| layer.start);
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = format!("粘贴 {} 层到 {track_id} 第 {at} 帧", layers.len());
+    }
+    outcome
+}
+
+/// 复制到原层之后（N4）：同轨、紧接原层 `end`，时长不变；新 id 全局唯一。
+///
+/// 多选时逐个复制到各自原层之后；任一落点与同轨层重叠，整批由 `commit` 拒绝。
+pub fn duplicate_layers(doc: &ProjectDoc, layer_ids: &[String]) -> EditOutcome {
+    if layer_ids.is_empty() {
+        return reject(
+            doc,
+            "empty_selection",
+            "selection",
+            "没有选中要复制的层".to_string(),
+        );
+    }
+    let mut candidate = doc.clone();
+    let mut created = Vec::new();
+    for layer_id in layer_ids {
+        let Some((track_index, layer_index)) = locate(&candidate, layer_id) else {
+            return no_such_layer(doc, layer_id);
+        };
+        let original = candidate.timeline.tracks[track_index].layers[layer_index].clone();
+        let length = original.end.saturating_sub(original.start);
+        let mut copy = original.clone();
+        copy.id = unique_id(&candidate, &original.id);
+        copy.start = original.end;
+        copy.end = original.end.saturating_add(length);
+        created.push(copy.id.clone());
+        candidate.timeline.tracks[track_index].layers.push(copy);
+    }
+    for track in candidate.timeline.tracks.iter_mut() {
+        track.layers.sort_by_key(|layer| layer.start);
+    }
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = format!(
+            "复制 {} 层到原层之后：{}",
+            created.len(),
+            created.join(", ")
+        );
+    }
+    outcome
+}
+
+/// 一次删除多层（N4：多选 cut）。任何一层不存在则整批不生效。
+pub fn remove_layers(doc: &ProjectDoc, layer_ids: &[String]) -> EditOutcome {
+    if layer_ids.is_empty() {
+        return reject(
+            doc,
+            "empty_selection",
+            "selection",
+            "没有选中要删除的层".to_string(),
+        );
+    }
+    let ops: Vec<EditOp> = layer_ids
+        .iter()
+        .map(|layer| EditOp::Remove {
+            layer: layer.clone(),
+            ripple: false,
+        })
+        .collect();
+    apply_batch(doc, &ops)
+}
+
+/// 拒绝一次操作：原样还回 doc，只附一条 issue。
+fn reject(doc: &ProjectDoc, code: &str, path: &str, message: String) -> EditOutcome {
+    EditOutcome {
+        doc: doc.clone(),
+        issues: vec![Issue::new(code, path, message)],
+        summary: String::new(),
+    }
+}
+
+/// 同轨里按起点排在本层**之后**的最近一层（不要求紧邻）。
+fn next_layer_index(track: &TrackV2, layer_index: usize) -> Option<usize> {
+    let start = track.layers[layer_index].start;
+    track
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(index, layer)| *index != layer_index && layer.start >= start)
+        .min_by_key(|(_, layer)| layer.start)
+        .map(|(index, _)| index)
+}
+
+/// 同轨里按起点排在本层**之前**的最近一层（不要求紧邻）。
+fn previous_layer_index(track: &TrackV2, layer_index: usize) -> Option<usize> {
+    let start = track.layers[layer_index].start;
+    track
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(index, layer)| *index != layer_index && layer.start < start)
+        .max_by_key(|(_, layer)| layer.start)
+        .map(|(index, _)| index)
+}
+
+/// 波纹修剪：修剪边缘，并让**同一条轨道上**后面的元素整体平移，把空档合上。
+///
+/// 与 [`trim`] 的差别只有一处：`trim` 只改被修剪的那一层，这里还会把
+/// 「被剪掉的时长」从同轨后续元素里还回去 —— 这就是波纹编辑的规则。
+///
+/// * `TrimEdge::Out`：出点移到 `to`（`start` / `source_in` 不动），同轨
+///   `start >= 原 end` 的元素整体平移 `to - 原 end` 帧。
+/// * `TrimEdge::In`：入点移到 `to`（`source_in` 同步推进、画面不动），然后把
+///   **这一层与同轨后面的元素**整体平移 `-(to - 原 start)` —— 结果就是这一层的
+///   时间线起点不变、时长按修剪量变化，后面的元素跟着合上空档。
+///
+/// 平移后出现重叠 / 负帧 / 越出素材范围时，候选过不了 [`commit`] 的校验，
+/// 原样的 doc 连同问题清单一起返回（不留半改状态）。
+///
+/// 关键帧 / 标记 / 转场时长都是**相对层起点**的，本操作不重映射它们
+/// （与 [`trim`] 的既有规则一致）；缩短后若相对标记落到层外，校验会拒绝。
+pub fn ripple_trim(
+    doc: &ProjectDoc,
+    layer_id: &str,
+    edge: TrimEdge,
+    to_frame: Frame,
+) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return no_such_layer(doc, layer_id);
+    };
+    let mut candidate = doc.clone();
+    let timebase = candidate.timeline.timebase;
+    let original = candidate.timeline.tracks[track_index].layers[layer_index].clone();
+
+    let (start, source_in, asset_id, source_rate) = (
+        original.start,
+        original.source.as_ref().map(|source| source.source_in),
+        original
+            .source
+            .as_ref()
+            .map(|source| source.asset_id.clone()),
+        original
+            .source
+            .as_ref()
+            .map_or(1.0, |source| source.source_rate),
+    );
+    let asset = match asset_id.as_deref() {
+        Some(id) => asset_timebase(&candidate, id),
+        None => timebase,
+    };
+    // 入点：与 trim 同一条规则 —— 画面不动，source_in 推进「被剪掉的那几帧」。
+    let advanced = match (edge, source_in) {
+        (TrimEdge::In, Some(source_in)) => source_frame_at_rate(
+            source_in,
+            to_frame.saturating_sub(start),
+            source_rate,
+            &timebase,
+            &asset,
+        )
+        .ok(),
+        _ => None,
+    };
+
+    // 先按普通 trim 改这一层（与 trim 完全同一条规则）。
+    {
+        let layer = &mut candidate.timeline.tracks[track_index].layers[layer_index];
+        match edge {
+            TrimEdge::Out => layer.end = to_frame,
+            TrimEdge::In => {
+                if let Some(value) = advanced {
+                    if let Some(target) = layer.source.as_mut() {
+                        target.source_in = value;
+                    }
+                }
+                layer.start = to_frame;
+            }
+        }
+    }
+
+    // 再按「同轨、在被修剪层之后」整体平移：入点修剪连这一层一起移（让它留在原起点），
+    // 出点修剪只移后面的元素。原 doc 合法（无重叠）时，start >= 原 end 就是「后面」。
+    let shift = match edge {
+        TrimEdge::Out => to_frame.saturating_sub(original.end),
+        TrimEdge::In => original.start.saturating_sub(to_frame),
+    };
+    for layer in candidate.timeline.tracks[track_index].layers.iter_mut() {
+        let trimmed_in = edge == TrimEdge::In && layer.id == layer_id;
+        if trimmed_in || layer.start >= original.end {
+            // 极端 `to`（i64::MIN/MAX）下普通加法会溢出 panic；饱和加法让候选照样
+            // 走到 commit 的校验里被拒绝，而不是把进程打崩。
+            layer.start = layer.start.saturating_add(shift);
+            layer.end = layer.end.saturating_add(shift);
+        }
+    }
+
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary =
+            format!("波纹修剪元素 {layer_id} 到 {to_frame}（同轨后续元素平移 {shift} 帧）");
+    }
+    outcome
+}
+
+/// 滚动（roll）：把 `layer` 与同轨**紧邻**下一层之间的切点移到 `to`。
+///
+/// `layer` 是切点**左边**那一层；右边那一层由同轨按起点排序推出，
+/// 且必须真的贴在一起（`right.start == left.end`）。左层出点与右层入点
+/// 一起移动：**两层总时长不变**；右层 `source_in` 同步推进，画面不动。
+///
+/// 没有紧邻右层、`to` 落到两层之外、或移动后越出素材范围 → 原 doc + issue。
+pub fn roll(doc: &ProjectDoc, layer_id: &str, to_frame: Frame) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return no_such_layer(doc, layer_id);
+    };
+    let track = &doc.timeline.tracks[track_index];
+    let left = &track.layers[layer_index];
+    let Some(right_index) = next_layer_index(track, layer_index) else {
+        return reject(
+            doc,
+            "roll_needs_adjacent_layers",
+            "layer",
+            format!("元素 {layer_id} 在同轨上没有紧邻的右层，不能 roll"),
+        );
+    };
+    let right = &track.layers[right_index];
+    if right.start != left.end {
+        return reject(
+            doc,
+            "roll_needs_adjacent_layers",
+            "layer",
+            format!(
+                "roll 只能对同轨紧邻的两层做：{layer_id} 的 end={} 与右层的 start={} 之间有空隙",
+                left.end, right.start
+            ),
+        );
+    }
+    if to_frame <= left.start || to_frame >= right.end {
+        return reject(
+            doc,
+            "roll_out_of_bounds",
+            "to",
+            format!(
+                "切点 {to_frame} 必须严格落在 ({}, {}) 里面",
+                left.start, right.end
+            ),
+        );
+    }
+
+    let delta = to_frame - left.end;
+    let timebase = doc.timeline.timebase;
+    let right_source_after = right.source.as_ref().map(|source| {
+        let asset = asset_timebase(doc, &source.asset_id);
+        source_frame_at_rate(
+            source.source_in,
+            delta,
+            source.source_rate,
+            &timebase,
+            &asset,
+        )
+        .unwrap_or_else(|_| source.source_in.saturating_add(delta))
+    });
+    if right_source_after.is_some_and(|value| value < 0) {
+        return reject(
+            doc,
+            "roll_out_of_source",
+            "source_in",
+            format!("roll 之后 {layer_id} 右层的 source_in 会变成负数，越出素材范围"),
+        );
+    }
+
+    let mut candidate = doc.clone();
+    let track = &mut candidate.timeline.tracks[track_index];
+    track.layers[layer_index].end = to_frame;
+    track.layers[right_index].start = to_frame;
+    if let (Some(source), Some(value)) = (
+        track.layers[right_index].source.as_mut(),
+        right_source_after,
+    ) {
+        source.source_in = value;
+    }
+
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = format!("roll {layer_id} 的切点到 {to_frame}（两层总时长不变）");
+    }
+    outcome
+}
+
+/// 滑移（slip）：只改 `source_in`，**时长与位置都不变**。
+///
+/// `by` 的单位是**时间线帧**（与 Move/Trim 的帧同一单位，正数 = 素材往后走）；
+/// 换算到素材帧时带上 `source_rate` 与时间基（[`source_frame_at_rate`]）。
+/// 没有素材引用的层不能 slip；越出素材范围（负 source_in 或末帧超过 frame_count）
+/// 时整次操作不生效。
+pub fn slip(doc: &ProjectDoc, layer_id: &str, by: Frame) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return no_such_layer(doc, layer_id);
+    };
+    let layer = &doc.timeline.tracks[track_index].layers[layer_index];
+    let Some(source) = layer.source.as_ref() else {
+        return reject(
+            doc,
+            "slip_needs_source",
+            "layer",
+            format!("元素 {layer_id} 没有素材引用，不能 slip"),
+        );
+    };
+    let timebase = doc.timeline.timebase;
+    let asset = asset_timebase(doc, &source.asset_id);
+    let next_source_in =
+        source_frame_at_rate(source.source_in, by, source.source_rate, &timebase, &asset)
+            .unwrap_or_else(|_| source.source_in.saturating_add(by));
+    if next_source_in < 0 {
+        return reject(
+            doc,
+            "slip_out_of_source",
+            "source_in",
+            format!("slip 之后 {layer_id} 的 source_in 会变成负数（by={by}），越出素材范围"),
+        );
+    }
+
+    let mut candidate = doc.clone();
+    if let Some(target) = candidate.timeline.tracks[track_index].layers[layer_index]
+        .source
+        .as_mut()
+    {
+        target.source_in = next_source_in;
+    }
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = format!("slip {layer_id} 的 source_in 到 {next_source_in}（by {by}）");
+    }
+    outcome
+}
+
+/// 滑动（slide）：把 `layer` 平移 `by` 帧，并相应 trim 同轨紧邻的前后两层。
+///
+/// 右移 `by > 0`：前一层出点伸 `by`（变长），后一层入点收 `by`（`source_in` 同步推进），
+/// 选中层自己时长不变。左移相反。**两侧都必须紧邻且能容纳 delta**
+/// （前层/后层不能缩到 0、source 不能越界），否则整体拒绝、doc 原样返回。
+///
+/// 选中层只改位置（`source_in` 不变）；前后层的 `source_in` 按时间线帧换算。
+/// 关键帧 / 标记相对各自层起点，不重映射（与 trim 同一规则）。
+pub fn slide(doc: &ProjectDoc, layer_id: &str, by: Frame) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return no_such_layer(doc, layer_id);
+    };
+    let track = &doc.timeline.tracks[track_index];
+    let (Some(previous_index), Some(next_index)) = (
+        previous_layer_index(track, layer_index),
+        next_layer_index(track, layer_index),
+    ) else {
+        return reject(
+            doc,
+            "slide_needs_adjacent_layers",
+            "layer",
+            format!("slide 需要同轨前后都有紧邻层，而 {layer_id} 没有"),
+        );
+    };
+    let previous = &track.layers[previous_index];
+    let layer = &track.layers[layer_index];
+    let next = &track.layers[next_index];
+    if previous.end != layer.start || next.start != layer.end {
+        return reject(
+            doc,
+            "slide_needs_adjacent_layers",
+            "layer",
+            format!(
+                "slide 只能对同轨紧邻的前后层做：{layer_id} 的区间 ({}, {}) 与前后层没有贴在一起",
+                layer.start, layer.end
+            ),
+        );
+    }
+    if by > 0 && by >= next.end - next.start {
+        return reject(
+            doc,
+            "slide_out_of_bounds",
+            "by",
+            format!("右移 {by} 帧会让后层缩到 0 帧或更短，不能 slide"),
+        );
+    }
+    if by < 0 && by.unsigned_abs() >= (previous.end - previous.start) as u64 {
+        return reject(
+            doc,
+            "slide_out_of_bounds",
+            "by",
+            format!(
+                "左移 {} 帧会让前层缩到 0 帧或更短，不能 slide",
+                by.unsigned_abs()
+            ),
+        );
+    }
+
+    let timebase = doc.timeline.timebase;
+    let next_source_after = next.source.as_ref().map(|source| {
+        let asset = asset_timebase(doc, &source.asset_id);
+        source_frame_at_rate(source.source_in, by, source.source_rate, &timebase, &asset)
+            .unwrap_or_else(|_| source.source_in.saturating_add(by))
+    });
+    if next_source_after.is_some_and(|value| value < 0) {
+        return reject(
+            doc,
+            "slide_out_of_source",
+            "source_in",
+            "slide 之后后层的 source_in 会变成负数，越出素材范围".to_string(),
+        );
+    }
+
+    let mut candidate = doc.clone();
+    let track = &mut candidate.timeline.tracks[track_index];
+    track.layers[previous_index].end += by;
+    track.layers[layer_index].start += by;
+    track.layers[layer_index].end += by;
+    track.layers[next_index].start += by;
+    if let (Some(source), Some(value)) =
+        (track.layers[next_index].source.as_mut(), next_source_after)
+    {
+        source.source_in = value;
+    }
+
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = format!("slide {layer_id} 平移 {by} 帧（前后紧邻层相应 trim）");
     }
     outcome
 }
@@ -583,7 +1042,6 @@ pub fn remove(
 /// 二十个元素之后就明显了。
 pub fn set_sequence(
     doc: &ProjectDoc,
-    effects: &[EffectSpec],
     timebase: TimebaseDto,
     width: u32,
     height: u32,
@@ -629,7 +1087,7 @@ pub fn set_sequence(
     if height > 0 {
         candidate.render_hints.height = height;
     }
-    let mut outcome = commit(doc, candidate, effects);
+    let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!(
             "序列帧率 {}/{} -> {}/{}；输出 {}x{}",
@@ -692,10 +1150,49 @@ pub enum EditOp {
         #[serde(default)]
         height: u32,
     },
+    /// 波纹修剪：修剪边缘，并把同轨后续元素整体平移。
+    RippleTrim {
+        layer: String,
+        edge: TrimEdge,
+        to: Frame,
+    },
+    /// 滚动：移动本层与同轨紧邻下一层之间的切点（两层总时长不变）。
+    Roll { layer: String, to: Frame },
+    /// 滑移：只改 source_in（`by` 为时间线帧），位置与时长不变。
+    Slip { layer: String, by: Frame },
+    /// 滑动：移动本层，并相应 trim 同轨紧邻的前后两层。
+    Slide { layer: String, by: Frame },
+    /// 设置一个属性值（N3）：`path` 是 `ElementTypeSpec.props` 的 id，
+    /// 或 `effect.<下标>.<参数名>`。未知 path / 越界由这里拒绝。
+    SetProps {
+        layer: String,
+        path: String,
+        value: f32,
+    },
+    /// 整条替换某个 `target` 的关键帧曲线（N3）。空列表 = 删除这条曲线。
+    /// `frame` 是**相对图层起点**的帧号（0..duration）。
+    SetKeyframes {
+        layer: String,
+        target: String,
+        keyframes: Vec<Keyframe>,
+    },
+    /// 粘贴剪贴板层（N4）：`layers` 是整层 JSON；`timebase` 必须与当前文档一致。
+    Paste {
+        layers: Vec<Layer>,
+        timebase: TimebaseDto,
+        track: String,
+        at: Frame,
+    },
+    /// 复制选中层到原层之后（N4）：同轨、紧接原层 end，新 id 全局唯一。
+    Duplicate { layers: Vec<String> },
+    /// 一次删除多层（N4：多选 cut）—— 原子批量。
+    RemoveMany { layers: Vec<String> },
+    /// 原子批量操作：按顺序应用，任何一步失败则整体不生效。
+    Batch { ops: Vec<EditOp> },
 }
 
 /// 执行一次编辑操作。**唯一的入口** —— CLI 与 wasm 都走这里。
-pub fn apply(doc: &ProjectDoc, effects: &[EffectSpec], op: &EditOp) -> EditOutcome {
+pub fn apply(doc: &ProjectDoc, op: &EditOp) -> EditOutcome {
     match op {
         EditOp::Insert {
             track,
@@ -706,7 +1203,6 @@ pub fn apply(doc: &ProjectDoc, effects: &[EffectSpec], op: &EditOp) -> EditOutco
             id,
         } => insert_reference(
             doc,
-            effects,
             &InsertRequest {
                 track_id: track.clone(),
                 asset_id: asset.clone(),
@@ -716,16 +1212,381 @@ pub fn apply(doc: &ProjectDoc, effects: &[EffectSpec], op: &EditOp) -> EditOutco
                 id: id.clone(),
             },
         ),
-        EditOp::Trim { layer, edge, to } => trim(doc, effects, layer, *edge, *to),
-        EditOp::Split { layer, at } => split(doc, effects, layer, *at),
-        EditOp::Move { layer, to, track } => move_layer(doc, effects, layer, *to, track.as_deref()),
-        EditOp::Remove { layer, ripple } => remove(doc, effects, layer, *ripple),
+        EditOp::Trim { layer, edge, to } => trim(doc, layer, *edge, *to),
+        EditOp::Split { layer, at } => split(doc, layer, *at),
+        EditOp::Move { layer, to, track } => move_layer(doc, layer, *to, track.as_deref()),
+        EditOp::Remove { layer, ripple } => remove(doc, layer, *ripple),
         EditOp::SetSequence {
             timebase,
             width,
             height,
-        } => set_sequence(doc, effects, *timebase, *width, *height),
+        } => set_sequence(doc, *timebase, *width, *height),
+        EditOp::RippleTrim { layer, edge, to } => ripple_trim(doc, layer, *edge, *to),
+        EditOp::Roll { layer, to } => roll(doc, layer, *to),
+        EditOp::Slip { layer, by } => slip(doc, layer, *by),
+        EditOp::Slide { layer, by } => slide(doc, layer, *by),
+        EditOp::SetProps { layer, path, value } => set_props(doc, layer, path, *value),
+        EditOp::SetKeyframes {
+            layer,
+            target,
+            keyframes,
+        } => set_keyframes(doc, layer, target, keyframes),
+        EditOp::Paste {
+            layers,
+            timebase,
+            track,
+            at,
+        } => paste_layers(doc, layers, timebase, track, *at),
+        EditOp::Duplicate { layers } => duplicate_layers(doc, layers),
+        EditOp::RemoveMany { layers } => remove_layers(doc, layers),
+        EditOp::Batch { ops } => apply_batch(doc, ops),
     }
+}
+
+/// 顺序执行一组编辑操作，只在全部成功后提交一次。
+///
+/// 中间失败时返回原始 doc，不让半改状态逃出去；成功时 summary 串起各步摘要。
+fn apply_batch(doc: &ProjectDoc, ops: &[EditOp]) -> EditOutcome {
+    let mut current = doc.clone();
+    let mut summaries = Vec::new();
+    for (index, op) in ops.iter().enumerate() {
+        let outcome = apply(&current, op);
+        if !outcome.is_ok() {
+            return EditOutcome {
+                doc: doc.clone(),
+                issues: outcome.issues,
+                summary: format!("batch 第 {} 步失败，整体未应用", index + 1),
+            };
+        }
+        current = outcome.doc;
+        if !outcome.summary.is_empty() {
+            summaries.push(outcome.summary);
+        }
+    }
+    let mut result = commit(doc, current);
+    if result.is_ok() {
+        result.summary = if summaries.is_empty() {
+            format!("批量编辑（{} 步）", ops.len())
+        } else {
+            format!("批量编辑（{} 步）：{}", ops.len(), summaries.join(" → "))
+        };
+    }
+    result
+}
+
+/// 一次被拒绝的编辑：doc 原样返回，issues 里一条错。
+fn rejected(original: &ProjectDoc, code: &str, path: &str, message: String) -> EditOutcome {
+    EditOutcome {
+        doc: original.clone(),
+        issues: vec![Issue::new(code, path, message)],
+        summary: String::new(),
+    }
+}
+
+/// 参数范围检查 —— `ParamSpec.min/max` 是唯一真源。
+fn param_range_issue(
+    param: &crate::schema::ParamSpec,
+    value: f32,
+    code: &str,
+    path: &str,
+) -> Option<Issue> {
+    let below = param.min.is_some_and(|min| value < min);
+    let above = param.max.is_some_and(|max| value > max);
+    if value.is_finite() && !below && !above {
+        return None;
+    }
+    let range = match (param.min, param.max) {
+        (Some(min), Some(max)) => format!("{min}..={max}"),
+        (Some(min), None) => format!(">= {min}"),
+        (None, Some(max)) => format!("<= {max}"),
+        (None, None) => "任意有限数".to_string(),
+    };
+    Some(Issue::new(
+        code,
+        path,
+        format!("{} 必须在 {range}，得到 {value}", param.id),
+    ))
+}
+
+/// 整数参数（`ParamType::Int`）要整数值 —— 范围合法但 1.5 这种值会让
+/// `seed` / `shape` 这类参数的含义变掉（UI 生成的是 step=1 的整数控件）。
+fn param_int_issue(
+    param: &crate::schema::ParamSpec,
+    value: f32,
+    code: &str,
+    path: &str,
+) -> Option<Issue> {
+    if param.ty == crate::schema::ParamType::Int && value.fract() != 0.0 {
+        Some(Issue::new(
+            code,
+            path,
+            format!("{} 是整数参数，得到 {value}", param.id),
+        ))
+    } else {
+        None
+    }
+}
+
+/// 设置一个属性（N3）：只接受 `ElementTypeSpec.props` 声明的 layer 级属性，
+/// 或 `effect.<下标>.<参数名>`（`EffectSpec.params` 的 ParamSpec）。
+/// 未知 path / 越界 / 非有限数一律拒绝，doc 一个字节都不动。
+fn set_props(doc: &ProjectDoc, layer_id: &str, path: &str, value: f32) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return rejected(
+            doc,
+            "unknown_layer",
+            "layer",
+            format!("找不到图层：{layer_id}"),
+        );
+    };
+    let layer = &doc.timeline.tracks[track_index].layers[layer_index];
+
+    // ① layer 级属性：只认 ElementTypeSpec.props 里声明过的 id。
+    if let Some(element) = crate::element::element_type_of(layer, doc) {
+        if let Some(param) = element.props.iter().find(|param| param.id == path) {
+            if let Some(issue) = param_range_issue(param, value, "prop_out_of_range", path) {
+                return EditOutcome {
+                    doc: doc.clone(),
+                    issues: vec![issue],
+                    summary: String::new(),
+                };
+            }
+            if let Some(issue) = param_int_issue(param, value, "prop_not_integer", path) {
+                return EditOutcome {
+                    doc: doc.clone(),
+                    issues: vec![issue],
+                    summary: String::new(),
+                };
+            }
+            let mut candidate = doc.clone();
+            let target_layer = &mut candidate.timeline.tracks[track_index].layers[layer_index];
+            match path {
+                "opacity" => target_layer.opacity = value,
+                "x" => target_layer.transform.x = value,
+                "y" => target_layer.transform.y = value,
+                "scale" => target_layer.transform.scale = value,
+                "rotation" => target_layer.transform.rotation = value,
+                "corner_radius" => target_layer.corner_radius = value,
+                "gain" => target_layer.gain = value,
+                other => {
+                    // 注册表声明了 props，却没有 setProps 的落点 = 接线漏了；报错，不静默。
+                    return rejected(
+                        doc,
+                        "prop_not_wired",
+                        other,
+                        format!("属性 {other} 还没有 setProps 的写入落点"),
+                    );
+                }
+            }
+            let mut outcome = commit(doc, candidate);
+            if outcome.is_ok() {
+                outcome.summary = format!("设置 {layer_id}.{path} = {value}");
+            }
+            return outcome;
+        }
+    }
+
+    // ② 特效参数：effect.<下标>.<参数名>。
+    if let Some(parsed) = crate::schema::parse_effect_target(path) {
+        let Some(effect) = layer.effects.get(parsed.index) else {
+            return rejected(
+                doc,
+                "unknown_prop_path",
+                path,
+                format!("图层 {layer_id} 没有 effect.{}", parsed.index),
+            );
+        };
+        let Some(spec) = dhampir_effects::spec_of(&effect.kind) else {
+            return rejected(
+                doc,
+                "unknown_effect",
+                path,
+                format!("没有登记叫 {} 的特效", effect.kind),
+            );
+        };
+        let Some(param) = spec.param_spec(&parsed.param) else {
+            return rejected(
+                doc,
+                "unknown_prop_path",
+                path,
+                format!("{} 没有参数 {}", effect.kind, parsed.param),
+            );
+        };
+        if let Some(issue) = param_range_issue(param, value, "prop_out_of_range", path) {
+            return EditOutcome {
+                doc: doc.clone(),
+                issues: vec![issue],
+                summary: String::new(),
+            };
+        }
+        if let Some(issue) = param_int_issue(param, value, "prop_not_integer", path) {
+            return EditOutcome {
+                doc: doc.clone(),
+                issues: vec![issue],
+                summary: String::new(),
+            };
+        }
+        let mut candidate = doc.clone();
+        candidate.timeline.tracks[track_index].layers[layer_index].effects[parsed.index]
+            .params
+            .insert(parsed.param.clone(), value);
+        let mut outcome = commit(doc, candidate);
+        if outcome.is_ok() {
+            outcome.summary = format!("设置 {layer_id}.{path} = {value}");
+        }
+        return outcome;
+    }
+
+    rejected(
+        doc,
+        "unknown_prop_path",
+        path,
+        format!(
+            "未知属性路径：{path}（不是 ElementTypeSpec.props 的 id，也不是 effect.<i>.<param>）"
+        ),
+    )
+}
+
+/// 关键帧 target → 它的 ParamSpec（只返回可动画的）。
+/// Err 里是 issue code：`unknown_keyframe_target` / `keyframe_target_not_animatable`。
+fn keyframe_target_spec(
+    layer: &Layer,
+    doc: &ProjectDoc,
+    target: &str,
+) -> Result<&'static crate::schema::ParamSpec, &'static str> {
+    if crate::schema::TRANSFORM_TARGETS.contains(&target) {
+        let Some(element) = crate::element::element_type_of(layer, doc) else {
+            return Err("unknown_keyframe_target");
+        };
+        let Some(prop) = element.props.iter().find(|param| param.id == target) else {
+            return Err("keyframe_target_not_animatable");
+        };
+        return if prop.animatable {
+            Ok(prop)
+        } else {
+            Err("keyframe_target_not_animatable")
+        };
+    }
+    let Some(parsed) = crate::schema::parse_effect_target(target) else {
+        return Err("unknown_keyframe_target");
+    };
+    let Some(effect) = layer.effects.get(parsed.index) else {
+        return Err("unknown_keyframe_target");
+    };
+    let Some(spec) = dhampir_effects::spec_of(&effect.kind) else {
+        return Err("unknown_keyframe_target");
+    };
+    let Some(param) = spec.param_spec(&parsed.param) else {
+        return Err("unknown_keyframe_target");
+    };
+    if param.animatable {
+        Ok(param)
+    } else {
+        Err("keyframe_target_not_animatable")
+    }
+}
+
+/// 整条替换一个 target 的关键帧曲线（N3）。frame 相对图层起点；
+/// 越界 / 重复帧 / 非可动画 target / 值越界都在这里拒绝。
+fn set_keyframes(
+    doc: &ProjectDoc,
+    layer_id: &str,
+    target: &str,
+    keyframes: &[Keyframe],
+) -> EditOutcome {
+    let Some((track_index, layer_index)) = locate(doc, layer_id) else {
+        return rejected(
+            doc,
+            "unknown_layer",
+            "layer",
+            format!("找不到图层：{layer_id}"),
+        );
+    };
+    let layer = &doc.timeline.tracks[track_index].layers[layer_index];
+    let param = match keyframe_target_spec(layer, doc, target) {
+        Ok(param) => param,
+        Err(code) => {
+            return rejected(
+                doc,
+                code,
+                target,
+                format!("关键帧目标 {target} 不可用（{code}）"),
+            );
+        }
+    };
+
+    let duration = layer.duration();
+    let mut normalized: Vec<Keyframe> = Vec::with_capacity(keyframes.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for key in keyframes {
+        if key.frame < 0 || key.frame >= duration {
+            return rejected(
+                doc,
+                "keyframe_out_of_clip",
+                target,
+                format!(
+                    "关键帧在第 {} 帧（相对图层起点），而图层只有 {} 帧",
+                    key.frame, duration
+                ),
+            );
+        }
+        if let Some(issue) =
+            param_range_issue(param, key.value, "keyframe_value_out_of_range", target)
+        {
+            return EditOutcome {
+                doc: doc.clone(),
+                issues: vec![issue],
+                summary: String::new(),
+            };
+        }
+        if !seen.insert(key.frame) {
+            return rejected(
+                doc,
+                "duplicate_keyframe_frame",
+                target,
+                format!("同一 target 在第 {} 帧有两个关键帧", key.frame),
+            );
+        }
+        normalized.push(Keyframe {
+            target: target.to_string(),
+            ..key.clone()
+        });
+    }
+    normalized.sort_by_key(|key| key.frame);
+
+    let mut candidate = doc.clone();
+    let layer_mut = &mut candidate.timeline.tracks[track_index].layers[layer_index];
+    // effect.<i>.<param> 的 target：如果 effect.params 还没有这个键，先物化 ParamSpec.default
+    // （校验层要求关键帧 target 的参数在 params 里存在；否则菱形新增会被 keyframe_effect_param 拒绝）。
+    if let Some(parsed) = crate::schema::parse_effect_target(target) {
+        let effect_mut = &mut layer_mut.effects[parsed.index];
+        if !effect_mut.params.contains_key(&parsed.param) {
+            effect_mut
+                .params
+                .insert(parsed.param.clone(), param.default);
+        }
+    }
+    let mut rest: Vec<Keyframe> = layer_mut
+        .keyframes
+        .iter()
+        .filter(|key| key.target != target)
+        .cloned()
+        .collect();
+    rest.extend(normalized.iter().cloned());
+    layer_mut.keyframes = rest;
+
+    let mut outcome = commit(doc, candidate);
+    if outcome.is_ok() {
+        outcome.summary = if keyframes.is_empty() {
+            format!("删除 {layer_id} 的 {target} 关键帧")
+        } else {
+            format!(
+                "设置 {layer_id} 的 {target} 关键帧（{} 个）",
+                keyframes.len()
+            )
+        };
+    }
+    outcome
 }
 
 /// 把一个序列帧号从一种时间基换算到另一种（**按时间，四舍五入**）。
@@ -838,7 +1699,7 @@ mod tests {
         // 30fps 序列 + 60fps 素材：每步走两帧。
         // 在 10 处切开：左半段最后一帧落在素材 18，右半段必须从 20 开始。
         let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
-        let outcome = split(&original, &[], "c", 10);
+        let outcome = split(&original, "c", 10);
         assert!(outcome.is_ok(), "{:?}", outcome.issues);
         assert_eq!(ids(&outcome), vec!["c".to_string(), "c-b".to_string()]);
         let left = &outcome.doc.timeline.tracks[0].layers[0];
@@ -857,7 +1718,7 @@ mod tests {
     fn 剃刀不接受落在元素外面的切点() {
         let original = doc(tb(30, 1), vec![layer("c", 10, 20, Some(0))]);
         for at in [10, 20, 5, 30] {
-            let outcome = split(&original, &[], "c", at);
+            let outcome = split(&original, "c", at);
             assert!(!outcome.is_ok(), "切点 {at} 不该被接受");
             assert_eq!(
                 ids(&outcome),
@@ -891,7 +1752,7 @@ mod tests {
         let opacity = original.timeline.tracks[0].layers[0].opacity;
 
         let at = 50;
-        let outcome = split(&original, &[], "c", at);
+        let outcome = split(&original, "c", at);
         assert!(outcome.is_ok(), "{:?}", outcome.issues);
         let left = &outcome.doc.timeline.tracks[0].layers[0];
         let right = &outcome.doc.timeline.tracks[0].layers[1];
@@ -936,7 +1797,7 @@ mod tests {
                 easing: Easing::Linear,
             },
         ];
-        let outcome = split(&original, &[], "c", 10);
+        let outcome = split(&original, "c", 10);
         assert!(outcome.is_ok(), "{:?}", outcome.issues);
         // 右半段：原来的 frame 10 左移成 frame 0 —— 它本身就是切缝上的键，别插重复的。
         let right = &outcome.doc.timeline.tracks[0].layers[1];
@@ -959,7 +1820,7 @@ mod tests {
             tb(30, 1),
             vec![layer("a", 0, 10, Some(0)), layer("b", 10, 25, Some(0))],
         );
-        let outcome = remove(&original, &[], "a", true);
+        let outcome = remove(&original, "a", true);
         assert!(outcome.is_ok(), "{:?}", outcome.issues);
         assert_eq!(ids(&outcome), vec!["b".to_string()]);
         let moved = &outcome.doc.timeline.tracks[0].layers[0];
@@ -972,7 +1833,7 @@ mod tests {
             tb(30, 1),
             vec![layer("a", 0, 10, Some(0)), layer("b", 10, 25, Some(0))],
         );
-        let outcome = remove(&original, &[], "a", false);
+        let outcome = remove(&original, "a", false);
         assert!(outcome.is_ok());
         let kept = &outcome.doc.timeline.tracks[0].layers[0];
         assert_eq!(
@@ -988,7 +1849,7 @@ mod tests {
             tb(30, 1),
             vec![layer("a", 0, 10, Some(0)), layer("b", 100, 110, Some(0))],
         );
-        let outcome = move_layer(&original, &[], "b", 5, None);
+        let outcome = move_layer(&original, "b", 5, None);
         assert!(!outcome.is_ok(), "重叠必须被拦住");
         assert!(
             outcome
@@ -1004,14 +1865,14 @@ mod tests {
     fn 修剪入点保持画面_出点保持起点() {
         let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
         // 入点推到 10：起点变成 10，源内起点推进 20（30->60 是两步一帧）
-        let trimmed = trim(&original, &[], "c", TrimEdge::In, 10);
+        let trimmed = trim(&original, "c", TrimEdge::In, 10);
         assert!(trimmed.is_ok(), "{:?}", trimmed.issues);
         let layer = &trimmed.doc.timeline.tracks[0].layers[0];
         assert_eq!((layer.start, layer.end), (10, 30));
         assert_eq!(layer.source.as_ref().unwrap().source_in, 20);
 
         // 出点拉到 20：起点与源内起点都不动
-        let out = trim(&original, &[], "c", TrimEdge::Out, 20);
+        let out = trim(&original, "c", TrimEdge::Out, 20);
         assert!(out.is_ok());
         let layer = &out.doc.timeline.tracks[0].layers[0];
         assert_eq!((layer.start, layer.end), (0, 20));
@@ -1036,7 +1897,7 @@ mod tests {
                 name: String::new(),
                 color: None,
             });
-        let outcome = set_sequence(&original, &[], tb(60, 1), 1280, 720);
+        let outcome = set_sequence(&original, tb(60, 1), 1280, 720);
         assert!(outcome.is_ok(), "{:?}", outcome.issues);
         let layer = &outcome.doc.timeline.tracks[0].layers[0];
         assert_eq!(
@@ -1057,7 +1918,7 @@ mod tests {
     #[test]
     fn 序列帧率不合法要整体不生效() {
         let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
-        let outcome = set_sequence(&original, &[], tb(0, 1), 0, 0);
+        let outcome = set_sequence(&original, tb(0, 1), 0, 0);
         assert!(!outcome.is_ok());
         assert_eq!(outcome.doc.timeline.timebase.num, 30, "不许改一半");
     }
@@ -1068,7 +1929,6 @@ mod tests {
         // 不给 id -> 按 asset id 生成，且必须避开已占用的 clip
         let outcome = insert_reference(
             &original,
-            &[],
             &InsertRequest {
                 track_id: "v1".to_string(),
                 asset_id: "clip".to_string(),
@@ -1091,7 +1951,6 @@ mod tests {
         let original = doc(tb(30, 1), vec![]);
         let outcome = insert_reference(
             &original,
-            &[],
             &InsertRequest {
                 track_id: "nope".to_string(),
                 asset_id: "clip".to_string(),
@@ -1119,7 +1978,7 @@ mod tests {
             id: "unused".to_string(),
             ..clip_asset()
         });
-        let issues = validate_project_doc(&original, &[]);
+        let issues = validate_project_doc(&original);
         assert!(issues.is_ok(), "只有警告时不该报错：{:?}", issues.errors);
         assert!(!issues.warnings.is_empty(), "这条测试要一个警告才有意义");
         for warning in &issues.warnings {
@@ -1158,5 +2017,1641 @@ mod tests {
             serde_json::to_string(&trim_op).expect("能序列化"),
             "{\"op\":\"trim\",\"layer\":\"c\",\"edge\":\"in\",\"to\":3}"
         );
+    }
+
+    #[test]
+    fn batch_applies_ops_in_order_and_returns_one_summary() {
+        let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
+        let ops = vec![
+            EditOp::Split {
+                layer: "c".to_string(),
+                at: 10,
+            },
+            EditOp::Trim {
+                layer: "c-b".to_string(),
+                edge: TrimEdge::Out,
+                to: 20,
+            },
+        ];
+        let outcome = apply(&original, &EditOp::Batch { ops });
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        assert_eq!(ids(&outcome), vec!["c".to_string(), "c-b".to_string()]);
+        assert_eq!(outcome.doc.timeline.tracks[0].layers[1].end, 20);
+        assert!(outcome.summary.contains("批量编辑（2 步）"));
+    }
+
+    #[test]
+    fn batch_failure_leaves_document_untouched() {
+        let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
+        let ops = vec![
+            EditOp::Split {
+                layer: "c".to_string(),
+                at: 10,
+            },
+            EditOp::Split {
+                layer: "missing".to_string(),
+                at: 5,
+            },
+        ];
+        let outcome = apply(&original, &EditOp::Batch { ops });
+        assert!(!outcome.is_ok());
+        assert_eq!(ids(&outcome), vec!["c".to_string()]);
+        assert_eq!(outcome.doc, original);
+        assert!(outcome.summary.contains("第 2 步失败"));
+    }
+
+    #[test]
+    fn empty_batch_is_a_noop() {
+        let original = doc(tb(30, 1), vec![layer("c", 0, 30, Some(0))]);
+        let outcome = apply(&original, &EditOp::Batch { ops: Vec::new() });
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        assert_eq!(outcome.doc, original);
+        assert_eq!(outcome.summary, "批量编辑（0 步）");
+    }
+
+    #[test]
+    fn batch_serializes_as_tagged_ops() {
+        let op = EditOp::Batch {
+            ops: vec![EditOp::Split {
+                layer: "c".to_string(),
+                at: 75,
+            }],
+        };
+        let value = serde_json::to_value(&op).expect("能序列化");
+        assert_eq!(value["op"], "batch");
+        assert_eq!(value["ops"][0]["op"], "split");
+        let back: EditOp = serde_json::from_value(value).expect("能反序列化");
+        assert_eq!(back, op);
+    }
+
+    // ---- N2 核心剪辑：RippleTrim / Roll / Slip / Slide ----
+
+    /// 再加一条轨道（用来证明这些 op 只动同轨）。
+    fn with_second_track(mut original: ProjectDoc, layers: Vec<Layer>) -> ProjectDoc {
+        let mut track = original.timeline.tracks[0].clone();
+        track.id = "v2".to_string();
+        track.layers = layers;
+        original.timeline.tracks.push(track);
+        original
+    }
+
+    fn doc_bytes(doc: &ProjectDoc) -> Vec<u8> {
+        serde_json::to_vec(doc).expect("文档能序列化")
+    }
+
+    fn assert_valid(doc: &ProjectDoc, context: &str) {
+        let issues = validate_project_doc(doc);
+        assert!(issues.is_ok(), "{context}: {:?}", issues.errors);
+        for track in &doc.timeline.tracks {
+            for layer in &track.layers {
+                assert!(
+                    layer.end > layer.start,
+                    "{context}: {} 的时长必须 > 0",
+                    layer.id
+                );
+                if let Some(source) = &layer.source {
+                    assert!(
+                        source.source_in >= 0,
+                        "{context}: {} 的 source_in 必须 >= 0",
+                        layer.id
+                    );
+                }
+            }
+            let mut spans: Vec<(Frame, Frame)> = track
+                .layers
+                .iter()
+                .map(|layer| (layer.start, layer.end))
+                .collect();
+            spans.sort();
+            for pair in spans.windows(2) {
+                assert!(pair[0].1 <= pair[1].0, "{context}: 同轨重叠 {pair:?}");
+            }
+        }
+    }
+
+    /// 每条 fixture 都走一遍 apply → History undo → redo，**逐字节**比对。
+    fn assert_apply_undo_redo_bytes(original: &ProjectDoc, op: &EditOp) -> ProjectDoc {
+        let outcome = apply(original, op);
+        assert!(outcome.is_ok(), "{op:?}: {:?}", outcome.issues);
+        let before = doc_bytes(original);
+        let after = doc_bytes(&outcome.doc);
+        let mut history = crate::history::History::new(8);
+        history.push("N2", original.clone());
+        let undone = history.undo(outcome.doc.clone()).expect("应当有可退的");
+        assert_eq!(
+            doc_bytes(&undone.doc),
+            before,
+            "{op:?}: undo 后必须逐字节回到 before"
+        );
+        let redone = history.redo(undone.doc.clone()).expect("应当有可重做的");
+        assert_eq!(
+            doc_bytes(&redone.doc),
+            after,
+            "{op:?}: redo 后必须逐字节回到 after"
+        );
+        assert_eq!(history.depth(), 1);
+        assert_eq!(history.redo_depth(), 0);
+        outcome.doc
+    }
+
+    #[test]
+    fn 波纹修剪出点把同轨后面元素整体左移() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(0)),
+                layer("c", 20, 30, Some(0)),
+            ],
+        );
+        let outcome = ripple_trim(&original, "a", TrimEdge::Out, 6);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 6));
+        assert_eq!((layers[1].start, layers[1].end), (6, 16));
+        assert_eq!((layers[2].start, layers[2].end), (16, 26));
+        assert_eq!(layers[0].source.as_ref().unwrap().source_in, 0);
+        assert_eq!(layers[1].source.as_ref().unwrap().source_in, 0);
+        assert_valid(&outcome.doc, "ripple trim out");
+    }
+
+    #[test]
+    fn 波纹修剪入点让本层留在原起点_后面的元素跟着合上空档() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(0)),
+                layer("c", 20, 30, Some(0)),
+            ],
+        );
+        let outcome = ripple_trim(&original, "a", TrimEdge::In, 3);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 7));
+        assert_eq!(
+            layers[0].source.as_ref().unwrap().source_in,
+            6,
+            "3 时间线帧 = 6 素材帧"
+        );
+        assert_eq!((layers[1].start, layers[1].end), (7, 17));
+        assert_eq!((layers[2].start, layers[2].end), (17, 27));
+        assert_valid(&outcome.doc, "ripple trim in");
+    }
+
+    #[test]
+    fn 波纹修剪延长出点把后面元素整体右推() {
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 20, Some(0))],
+        );
+        let outcome = ripple_trim(&original, "a", TrimEdge::Out, 15);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 15));
+        assert_eq!((layers[1].start, layers[1].end), (15, 25));
+        assert_valid(&outcome.doc, "ripple trim extend");
+    }
+
+    #[test]
+    fn 波纹修剪只动同轨_别的轨道逐字节不变() {
+        let original = with_second_track(
+            doc(
+                tb(30, 1),
+                vec![layer("a", 0, 10, Some(0)), layer("b", 10, 20, Some(0))],
+            ),
+            vec![layer("x", 0, 10, Some(0)), layer("y", 10, 20, Some(0))],
+        );
+        let outcome = ripple_trim(&original, "a", TrimEdge::Out, 5);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        assert_eq!(outcome.doc.timeline.tracks[1], original.timeline.tracks[1]);
+    }
+
+    #[test]
+    fn 波纹修剪失败时文档逐字节不变() {
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 20, Some(0))],
+        );
+        for (edge, to) in [
+            (TrimEdge::Out, 0),
+            (TrimEdge::Out, -1),
+            (TrimEdge::In, 10),
+            (TrimEdge::In, 20),
+        ] {
+            let outcome = ripple_trim(&original, "a", edge, to);
+            assert!(!outcome.is_ok(), "edge={edge:?} to={to} 不该成功");
+            assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+        }
+        let missing = ripple_trim(&original, "missing", TrimEdge::Out, 5);
+        assert!(!missing.is_ok());
+        assert_eq!(doc_bytes(&missing.doc), doc_bytes(&original));
+    }
+
+    #[test]
+    fn roll移动切点_总时长守恒且右层源帧接续() {
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 30, Some(20))],
+        );
+        let outcome = roll(&original, "a", 6);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 6));
+        assert_eq!((layers[1].start, layers[1].end), (6, 30));
+        assert_eq!(layers[0].source.as_ref().unwrap().source_in, 0);
+        assert_eq!(
+            layers[1].source.as_ref().unwrap().source_in,
+            12,
+            "左移 4 时间线帧 = 素材 -8"
+        );
+        let total: Frame = layers.iter().map(|layer| layer.duration()).sum();
+        assert_eq!(total, 30, "roll 前后两层总时长守恒");
+        assert_eq!(layers[0].end, layers[1].start, "切点两边仍贴着");
+        assert_valid(&outcome.doc, "roll left");
+    }
+
+    #[test]
+    fn roll往右移_左层变长右层变短() {
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 30, Some(20))],
+        );
+        let outcome = roll(&original, "a", 20);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 20));
+        assert_eq!((layers[1].start, layers[1].end), (20, 30));
+        assert_eq!(layers[1].source.as_ref().unwrap().source_in, 40);
+        let total: Frame = layers.iter().map(|layer| layer.duration()).sum();
+        assert_eq!(total, 30);
+        assert_valid(&outcome.doc, "roll right");
+    }
+
+    #[test]
+    fn roll只接受同轨紧邻的两层() {
+        let gapped = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 12, 30, Some(20))],
+        );
+        let outcome = roll(&gapped, "a", 5);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "roll_needs_adjacent_layers")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&gapped));
+
+        let last = doc(tb(30, 1), vec![layer("a", 0, 10, Some(0))]);
+        let outcome = roll(&last, "a", 5);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "roll_needs_adjacent_layers")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&last));
+
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 30, Some(20))],
+        );
+        for to in [0, 30, -1, 40] {
+            let outcome = roll(&original, "a", to);
+            assert!(!outcome.is_ok(), "切点 {to} 越界还不拒绝？");
+            assert!(
+                outcome
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "roll_out_of_bounds")
+            );
+            assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+        }
+    }
+
+    #[test]
+    fn roll只动同轨_并且越出素材范围时整体不生效() {
+        let mut original = with_second_track(
+            doc(
+                tb(30, 1),
+                vec![layer("a", 0, 10, Some(0)), layer("b", 10, 20, Some(0))],
+            ),
+            vec![layer("x", 0, 10, Some(0))],
+        );
+        original.assets[0].frame_count = Some(25);
+        assert!(
+            validate_project_doc(&original).is_ok(),
+            "fixture 本身必须合法"
+        );
+        let outcome = roll(&original, "a", 15);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "source_range_exceeded")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+
+        let ok = roll(&original, "a", 12);
+        assert!(ok.is_ok(), "{:?}", ok.issues);
+        assert_eq!(ok.doc.timeline.tracks[1], original.timeline.tracks[1]);
+    }
+
+    #[test]
+    fn slip只改source_in_位置与时长不变() {
+        let original = doc(tb(30, 1), vec![layer("c", 10, 40, Some(30))]);
+        let outcome = slip(&original, "c", 5);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let after = &outcome.doc.timeline.tracks[0].layers[0];
+        assert_eq!((after.start, after.end), (10, 40));
+        assert_eq!(
+            after.source.as_ref().unwrap().source_in,
+            40,
+            "5 时间线帧 = 10 素材帧"
+        );
+        let mut expected = original.clone();
+        expected.timeline.tracks[0].layers[0]
+            .source
+            .as_mut()
+            .unwrap()
+            .source_in = 40;
+        assert_eq!(outcome.doc, expected, "除 source_in 外一个字段都不许变");
+
+        let backward = slip(&original, "c", -5);
+        assert!(backward.is_ok(), "{:?}", backward.issues);
+        assert_eq!(
+            backward.doc.timeline.tracks[0].layers[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .source_in,
+            20
+        );
+    }
+
+    #[test]
+    fn slip换算带上source_rate() {
+        let mut original = doc(tb(30, 1), vec![layer("c", 0, 10, Some(0))]);
+        original.timeline.tracks[0].layers[0]
+            .source
+            .as_mut()
+            .unwrap()
+            .source_rate = 2.0;
+        let outcome = slip(&original, "c", 5);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        assert_eq!(
+            outcome.doc.timeline.tracks[0].layers[0]
+                .source
+                .as_ref()
+                .unwrap()
+                .source_in,
+            20,
+            "5 时间线帧 × 2 倍速 × (60/30) = 20 素材帧"
+        );
+    }
+
+    #[test]
+    fn slip越出素材范围或没有素材时整体不生效() {
+        let original = doc(tb(30, 1), vec![layer("c", 10, 40, Some(30))]);
+        let negative = slip(&original, "c", -20);
+        assert!(!negative.is_ok());
+        assert!(
+            negative
+                .issues
+                .iter()
+                .any(|issue| issue.code == "slip_out_of_source")
+        );
+        assert_eq!(doc_bytes(&negative.doc), doc_bytes(&original));
+
+        let beyond = slip(&original, "c", 400);
+        assert!(!beyond.is_ok());
+        assert_eq!(doc_bytes(&beyond.doc), doc_bytes(&original));
+
+        let no_source = doc(tb(30, 1), vec![layer("c", 0, 10, None)]);
+        let outcome = slip(&no_source, "c", 1);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "slip_needs_source")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&no_source));
+    }
+
+    #[test]
+    fn slide平移选中层并把delta分摊给前后紧邻层() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(100)),
+                layer("c", 20, 30, Some(200)),
+            ],
+        );
+        let outcome = slide(&original, "b", 3);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 13));
+        assert_eq!((layers[1].start, layers[1].end), (13, 23));
+        assert_eq!((layers[2].start, layers[2].end), (23, 30));
+        assert_eq!(layers[1].source.as_ref().unwrap().source_in, 100);
+        assert_eq!(layers[2].source.as_ref().unwrap().source_in, 206);
+        assert_eq!(layers[0].source.as_ref().unwrap().source_in, 0);
+        let total: Frame = layers.iter().map(|layer| layer.duration()).sum();
+        assert_eq!(total, 30, "三层总时长不变");
+        assert_valid(&outcome.doc, "slide right");
+    }
+
+    #[test]
+    fn slide左移_前层变短后层变长() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(100)),
+                layer("c", 20, 30, Some(200)),
+            ],
+        );
+        let outcome = slide(&original, "b", -2);
+        assert!(outcome.is_ok(), "{:?}", outcome.issues);
+        let layers = &outcome.doc.timeline.tracks[0].layers;
+        assert_eq!((layers[0].start, layers[0].end), (0, 8));
+        assert_eq!((layers[1].start, layers[1].end), (8, 18));
+        assert_eq!((layers[2].start, layers[2].end), (18, 30));
+        assert_eq!(layers[2].source.as_ref().unwrap().source_in, 196);
+        assert_eq!(layers[1].source.as_ref().unwrap().source_in, 100);
+        assert_valid(&outcome.doc, "slide left");
+    }
+
+    #[test]
+    fn slide要求两侧紧邻且容得下delta() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(100)),
+                layer("c", 20, 30, Some(200)),
+            ],
+        );
+        for by in [10, -10, 30] {
+            let outcome = slide(&original, "b", by);
+            assert!(!outcome.is_ok(), "by={by} 应当越界");
+            assert!(
+                outcome
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "slide_out_of_bounds")
+            );
+            assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+        }
+
+        let gapped = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 12, 22, Some(100)),
+                layer("c", 22, 32, Some(200)),
+            ],
+        );
+        let outcome = slide(&gapped, "b", 1);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "slide_needs_adjacent_layers")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&gapped));
+
+        let edge = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 10, Some(0)), layer("b", 10, 20, Some(100))],
+        );
+        let outcome = slide(&edge, "b", 1);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "slide_needs_adjacent_layers")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&edge));
+
+        let mut low_source = original.clone();
+        low_source.timeline.tracks[0].layers[2]
+            .source
+            .as_mut()
+            .unwrap()
+            .source_in = 0;
+        let outcome = slide(&low_source, "b", -2);
+        assert!(!outcome.is_ok());
+        assert!(
+            outcome
+                .issues
+                .iter()
+                .any(|issue| issue.code == "slide_out_of_source")
+        );
+        assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&low_source));
+    }
+
+    #[test]
+    fn n2新op的json形状能往返() {
+        let cases = [
+            (
+                EditOp::RippleTrim {
+                    layer: "c".to_string(),
+                    edge: TrimEdge::In,
+                    to: 3,
+                },
+                "{\"op\":\"ripple_trim\",\"layer\":\"c\",\"edge\":\"in\",\"to\":3}",
+            ),
+            (
+                EditOp::Roll {
+                    layer: "c".to_string(),
+                    to: 5,
+                },
+                "{\"op\":\"roll\",\"layer\":\"c\",\"to\":5}",
+            ),
+            (
+                EditOp::Slip {
+                    layer: "c".to_string(),
+                    by: -2,
+                },
+                "{\"op\":\"slip\",\"layer\":\"c\",\"by\":-2}",
+            ),
+            (
+                EditOp::Slide {
+                    layer: "c".to_string(),
+                    by: 2,
+                },
+                "{\"op\":\"slide\",\"layer\":\"c\",\"by\":2}",
+            ),
+        ];
+        for (op, want) in cases {
+            let text = serde_json::to_string(&op).expect("能序列化");
+            assert_eq!(text, want);
+            let back: EditOp = serde_json::from_str(&text).expect("能反序列化");
+            assert_eq!(back, op);
+        }
+    }
+
+    #[test]
+    fn apply分派四个n2变体() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(20)),
+                layer("c", 20, 30, Some(40)),
+            ],
+        );
+        let rolled = apply(
+            &original,
+            &EditOp::Roll {
+                layer: "a".to_string(),
+                to: 5,
+            },
+        );
+        assert!(rolled.is_ok(), "{:?}", rolled.issues);
+        assert_eq!(rolled.doc.timeline.tracks[0].layers[0].end, 5);
+        let slipped = apply(
+            &original,
+            &EditOp::Slip {
+                layer: "b".to_string(),
+                by: 1,
+            },
+        );
+        assert!(slipped.is_ok(), "{:?}", slipped.issues);
+        assert_eq!(
+            slipped.doc.timeline.tracks[0].layers[1]
+                .source
+                .as_ref()
+                .unwrap()
+                .source_in,
+            22
+        );
+        let slid = apply(
+            &original,
+            &EditOp::Slide {
+                layer: "b".to_string(),
+                by: 1,
+            },
+        );
+        assert!(slid.is_ok(), "{:?}", slid.issues);
+        assert_eq!(slid.doc.timeline.tracks[0].layers[1].start, 11);
+        let rippled = apply(
+            &original,
+            &EditOp::RippleTrim {
+                layer: "a".to_string(),
+                edge: TrimEdge::Out,
+                to: 8,
+            },
+        );
+        assert!(rippled.is_ok(), "{:?}", rippled.issues);
+        assert_eq!(rippled.doc.timeline.tracks[0].layers[1].start, 8);
+    }
+
+    #[test]
+    fn n2四个op的fixture_apply_undo_redo逐字节() {
+        let base = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(30)),
+                layer("c", 20, 30, Some(60)),
+            ],
+        );
+        let cases = [
+            EditOp::RippleTrim {
+                layer: "a".to_string(),
+                edge: TrimEdge::Out,
+                to: 6,
+            },
+            EditOp::RippleTrim {
+                layer: "a".to_string(),
+                edge: TrimEdge::In,
+                to: 3,
+            },
+            EditOp::Roll {
+                layer: "a".to_string(),
+                to: 7,
+            },
+            EditOp::Slip {
+                layer: "b".to_string(),
+                by: 5,
+            },
+            EditOp::Slide {
+                layer: "b".to_string(),
+                by: 2,
+            },
+        ];
+        for op in &cases {
+            let after = assert_apply_undo_redo_bytes(&base, op);
+            assert_ne!(
+                doc_bytes(&after),
+                doc_bytes(&base),
+                "{op:?} 必须真的改了文档"
+            );
+        }
+    }
+
+    // ===== N3：schema 属性与关键帧 =====
+
+    fn with_gaussian(mut value: Layer, radius: f32) -> Layer {
+        value.effects = vec![crate::schema::Effect {
+            kind: "gaussian_blur".to_string(),
+            params: std::collections::BTreeMap::from([("radius".to_string(), radius)]),
+            ..Default::default()
+        }];
+        value
+    }
+
+    #[test]
+    fn n3_set_props_写入图层属性与特效参数并逐字节undo_redo() {
+        let base = doc(
+            tb(30, 1),
+            vec![with_gaussian(layer("c", 0, 30, Some(0)), 4.0)],
+        );
+        let cases = [
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "opacity".to_string(),
+                value: 0.4,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "x".to_string(),
+                value: 12.0,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "y".to_string(),
+                value: -8.0,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "scale".to_string(),
+                value: 0.5,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "rotation".to_string(),
+                value: 15.0,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "corner_radius".to_string(),
+                value: 4.0,
+            },
+            EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "effect.0.radius".to_string(),
+                value: 8.0,
+            },
+        ];
+        for op in &cases {
+            let after = assert_apply_undo_redo_bytes(&base, op);
+            assert_ne!(
+                doc_bytes(&after),
+                doc_bytes(&base),
+                "{op:?} 必须真的改了文档"
+            );
+        }
+        let out = apply(&base, &cases[0]);
+        assert_eq!(out.doc.timeline.tracks[0].layers[0].opacity, 0.4);
+        let out = apply(&base, &cases[3]);
+        assert_eq!(out.doc.timeline.tracks[0].layers[0].transform.scale, 0.5);
+        let out = apply(&base, &cases[6]);
+        assert_eq!(
+            out.doc.timeline.tracks[0].layers[0].effects[0].params["radius"],
+            8.0
+        );
+    }
+
+    #[test]
+    fn n3_set_props_越界未知路径非有限数都拒绝且doc不变() {
+        let base = doc(
+            tb(30, 1),
+            vec![with_gaussian(layer("c", 0, 30, Some(0)), 4.0)],
+        );
+        let before = doc_bytes(&base);
+        let cases: [(&str, &str, f32, &str); 9] = [
+            ("c", "opacity", 1.5, "prop_out_of_range"),
+            ("c", "scale", 0.0, "prop_out_of_range"),
+            ("c", "effect.0.radius", 99.0, "prop_out_of_range"),
+            ("c", "effect.0.radius", f32::NAN, "prop_out_of_range"),
+            ("c", "nope", 1.0, "unknown_prop_path"),
+            ("c", "effect.0.nope", 1.0, "unknown_prop_path"),
+            ("c", "effect.9.radius", 1.0, "unknown_prop_path"),
+            ("c", "gain", 2.0, "unknown_prop_path"),
+            ("missing", "opacity", 0.5, "unknown_layer"),
+        ];
+        for (layer_id, path, value, code) in cases {
+            let outcome = apply(
+                &base,
+                &EditOp::SetProps {
+                    layer: layer_id.to_string(),
+                    path: path.to_string(),
+                    value,
+                },
+            );
+            assert!(!outcome.is_ok(), "{path}={value} 不该被接受");
+            assert!(
+                outcome.issues.iter().any(|issue| issue.code == code),
+                "{path}={value} 期望 {code}，得到 {:?}",
+                outcome.issues
+            );
+            assert_eq!(doc_bytes(&outcome.doc), before, "拒绝时 doc 必须逐字节不变");
+        }
+    }
+
+    #[test]
+    fn n3_set_props_audio_gain不设上界() {
+        let mut base = doc(tb(30, 1), vec![layer("a", 0, 30, Some(0))]);
+        base.assets[0].kind = AssetKind::Audio;
+        let out = apply(
+            &base,
+            &EditOp::SetProps {
+                layer: "a".to_string(),
+                path: "gain".to_string(),
+                value: 12.0,
+            },
+        );
+        assert!(out.is_ok(), "{:?}", out.issues);
+        assert_eq!(out.doc.timeline.tracks[0].layers[0].gain, 12.0);
+        let neg = apply(
+            &base,
+            &EditOp::SetProps {
+                layer: "a".to_string(),
+                path: "gain".to_string(),
+                value: -1.0,
+            },
+        );
+        assert!(
+            neg.issues
+                .iter()
+                .any(|issue| issue.code == "prop_out_of_range")
+        );
+        // audio 不暴露视频属性（ElementTypeSpec.props 是白名单）
+        let opacity = apply(
+            &base,
+            &EditOp::SetProps {
+                layer: "a".to_string(),
+                path: "opacity".to_string(),
+                value: 0.5,
+            },
+        );
+        assert!(
+            opacity
+                .issues
+                .iter()
+                .any(|issue| issue.code == "unknown_prop_path")
+        );
+    }
+
+    #[test]
+    fn n3_set_props_整数参数拒绝小数() {
+        // noise 的 seed 是 ParamType::Int；范围 0..=4096 内的小数 1.5 也非法。
+        // 用无素材的调整层：有素材的层挂 ColorMask 会被 effect_would_be_ignored 拦。
+        let mut noise = layer("c", 0, 30, None);
+        noise.effects = vec![crate::schema::Effect {
+            kind: "noise".to_string(),
+            params: std::collections::BTreeMap::from([
+                ("amount".to_string(), 0.35),
+                ("seed".to_string(), 3.0),
+            ]),
+            ..Default::default()
+        }];
+        let base = doc(tb(30, 1), vec![noise]);
+        let before = doc_bytes(&base);
+        let bad = apply(
+            &base,
+            &EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "effect.0.seed".to_string(),
+                value: 1.5,
+            },
+        );
+        assert!(!bad.is_ok(), "seed=1.5 不该被接受：{:?}", bad.issues);
+        assert!(
+            bad.issues
+                .iter()
+                .any(|issue| issue.code == "prop_not_integer"),
+            "{:?}",
+            bad.issues
+        );
+        assert_eq!(doc_bytes(&bad.doc), before, "拒绝时 doc 必须逐字节不变");
+
+        let good = apply(
+            &base,
+            &EditOp::SetProps {
+                layer: "c".to_string(),
+                path: "effect.0.seed".to_string(),
+                value: 5.0,
+            },
+        );
+        assert!(good.is_ok(), "{:?}", good.issues);
+        assert_eq!(
+            good.doc.timeline.tracks[0].layers[0].effects[0].params["seed"],
+            5.0
+        );
+    }
+
+    #[test]
+    fn n3_set_keyframes_新增改删与undo_roundtrip() {
+        // layer 起点 100：frame 必须相对层内（0..30），不是绝对帧号。
+        let base = doc(
+            tb(30, 1),
+            vec![with_gaussian(layer("c", 100, 130, Some(0)), 4.0)],
+        );
+        let curve = vec![
+            Keyframe {
+                frame: 0,
+                target: "opacity".to_string(),
+                value: 0.0,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 29,
+                target: "opacity".to_string(),
+                value: 1.0,
+                easing: Easing::EaseInOut,
+            },
+        ];
+        let add = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "opacity".to_string(),
+            keyframes: curve.clone(),
+        };
+        let after = assert_apply_undo_redo_bytes(&base, &add);
+        assert_eq!(after.timeline.tracks[0].layers[0].keyframes.len(), 2);
+        assert_eq!(after.timeline.tracks[0].layers[0].keyframes[1].frame, 29);
+
+        // golden：编辑后求值器在层内帧上真的按这条曲线算（端点 + ease_in_out 中间帧）。
+        let layer_after = &after.timeline.tracks[0].layers[0];
+        let sample = |frame: Frame| {
+            crate::curve::channel_from(
+                layer_after.opacity,
+                &layer_after.keyframes,
+                "opacity",
+                frame,
+            )
+        };
+        assert_eq!(sample(0), 0.0);
+        assert_eq!(sample(29), 1.0);
+        let mid = 14;
+        let want = Easing::EaseInOut.apply(mid as f32 / 29.0);
+        assert!(
+            (sample(mid) - want).abs() < 1e-6,
+            "mid={} want={want}",
+            sample(mid)
+        );
+
+        // 改值 / 改缓动（同 target 整条替换）
+        let changed = vec![
+            Keyframe {
+                frame: 0,
+                target: "opacity".to_string(),
+                value: 0.2,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 10,
+                target: "opacity".to_string(),
+                value: 0.9,
+                easing: Easing::BackOut,
+            },
+        ];
+        let change = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "opacity".to_string(),
+            keyframes: changed,
+        };
+        let after_change = assert_apply_undo_redo_bytes(&after, &change);
+        assert_eq!(
+            after_change.timeline.tracks[0].layers[0].keyframes[1].easing,
+            Easing::BackOut
+        );
+
+        // 另一个 target 的曲线不能被整条替换掉
+        let x_curve = vec![Keyframe {
+            frame: 5,
+            target: "x".to_string(),
+            value: 20.0,
+            easing: Easing::Linear,
+        }];
+        let add_x = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "x".to_string(),
+            keyframes: x_curve,
+        };
+        let both = assert_apply_undo_redo_bytes(&after_change, &add_x);
+        assert_eq!(both.timeline.tracks[0].layers[0].keyframes.len(), 3);
+        // 再改 opacity 只动 opacity
+        let opacity_again = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "opacity".to_string(),
+            keyframes: vec![Keyframe {
+                frame: 1,
+                target: "opacity".to_string(),
+                value: 0.5,
+                easing: Easing::Linear,
+            }],
+        };
+        let trimmed = apply(&both, &opacity_again);
+        assert!(trimmed.is_ok(), "{:?}", trimmed.issues);
+        assert_eq!(trimmed.doc.timeline.tracks[0].layers[0].keyframes.len(), 2);
+        assert!(
+            trimmed.doc.timeline.tracks[0].layers[0]
+                .keyframes
+                .iter()
+                .any(|key| key.target == "x")
+        );
+
+        // 空列表 = 删除该 target 的曲线
+        let clear = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "opacity".to_string(),
+            keyframes: vec![],
+        };
+        let cleared = assert_apply_undo_redo_bytes(&both, &clear);
+        assert!(
+            cleared.timeline.tracks[0].layers[0]
+                .keyframes
+                .iter()
+                .all(|key| key.target != "opacity")
+        );
+
+        // 特效参数也可挂关键帧（effect.<i>.<param>）
+        let radius_curve = vec![
+            Keyframe {
+                frame: 0,
+                target: "effect.0.radius".to_string(),
+                value: 0.0,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: 20,
+                target: "effect.0.radius".to_string(),
+                value: 12.0,
+                easing: Easing::EaseOut,
+            },
+        ];
+        let radius = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "effect.0.radius".to_string(),
+            keyframes: radius_curve,
+        };
+        let with_radius = assert_apply_undo_redo_bytes(&base, &radius);
+        assert_eq!(with_radius.timeline.tracks[0].layers[0].keyframes.len(), 2);
+    }
+
+    #[test]
+    fn n3_set_keyframes_effect参数缺省时先物化_param_default() {
+        let mut base = doc(
+            tb(30, 1),
+            vec![with_gaussian(layer("c", 0, 30, Some(0)), 4.0)],
+        );
+        base.timeline.tracks[0].layers[0].effects[0].params.clear();
+        let op = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "effect.0.radius".to_string(),
+            keyframes: vec![Keyframe {
+                frame: 0,
+                target: "effect.0.radius".to_string(),
+                value: 8.0,
+                easing: Easing::Linear,
+            }],
+        };
+        let out = assert_apply_undo_redo_bytes(&base, &op);
+        assert_eq!(
+            out.timeline.tracks[0].layers[0].effects[0].params["radius"],
+            0.0
+        );
+        assert_eq!(out.timeline.tracks[0].layers[0].keyframes.len(), 1);
+    }
+
+    #[test]
+    fn n3_set_keyframes_拒绝越界帧重复帧未知target与不可动画target() {
+        let mut base = doc(tb(30, 1), vec![layer("c", 100, 130, None)]);
+        base.timeline.tracks[0].layers[0].effects = vec![crate::schema::Effect {
+            kind: "noise".to_string(),
+            params: std::collections::BTreeMap::from([
+                ("amount".to_string(), 0.5),
+                ("seed".to_string(), 1.0),
+            ]),
+            ..Default::default()
+        }];
+        let before = doc_bytes(&base);
+        let good = Keyframe {
+            frame: 0,
+            target: "opacity".to_string(),
+            value: 0.5,
+            easing: Easing::Linear,
+        };
+        let cases: [(Vec<Keyframe>, &str); 6] = [
+            (
+                vec![Keyframe {
+                    frame: -1,
+                    ..good.clone()
+                }],
+                "keyframe_out_of_clip",
+            ),
+            (
+                vec![Keyframe {
+                    frame: 30,
+                    ..good.clone()
+                }],
+                "keyframe_out_of_clip",
+            ),
+            (
+                vec![
+                    good.clone(),
+                    Keyframe {
+                        frame: 0,
+                        value: 0.9,
+                        ..good.clone()
+                    },
+                ],
+                "duplicate_keyframe_frame",
+            ),
+            (
+                vec![Keyframe {
+                    frame: 0,
+                    value: 1.5,
+                    ..good.clone()
+                }],
+                "keyframe_value_out_of_range",
+            ),
+            (vec![good.clone()], "unknown_keyframe_target"),
+            (vec![good.clone()], "keyframe_target_not_animatable"),
+        ];
+        let targets = [
+            "opacity",
+            "opacity",
+            "opacity",
+            "opacity",
+            "nope",
+            "effect.0.seed",
+        ];
+        for (index, (keyframes, code)) in cases.into_iter().enumerate() {
+            let outcome = apply(
+                &base,
+                &EditOp::SetKeyframes {
+                    layer: "c".to_string(),
+                    target: targets[index].to_string(),
+                    keyframes,
+                },
+            );
+            assert!(!outcome.is_ok(), "{} 不该被接受", targets[index]);
+            assert!(
+                outcome.issues.iter().any(|issue| issue.code == code),
+                "{} 期望 {code}，得到 {:?}",
+                targets[index],
+                outcome.issues
+            );
+            assert_eq!(doc_bytes(&outcome.doc), before, "拒绝时 doc 必须逐字节不变");
+        }
+    }
+
+    #[test]
+    fn n3_new_op的json形状能往返() {
+        let op = EditOp::SetProps {
+            layer: "c".to_string(),
+            path: "opacity".to_string(),
+            value: 0.5,
+        };
+        let text = serde_json::to_string(&op).expect("能序列化");
+        assert_eq!(
+            text,
+            "{\"op\":\"set_props\",\"layer\":\"c\",\"path\":\"opacity\",\"value\":0.5}"
+        );
+        let back: EditOp = serde_json::from_str(&text).expect("能反序列化");
+        assert_eq!(back, op);
+
+        let op = EditOp::SetKeyframes {
+            layer: "c".to_string(),
+            target: "opacity".to_string(),
+            keyframes: vec![Keyframe {
+                frame: 0,
+                target: "opacity".to_string(),
+                value: 0.5,
+                easing: Easing::Linear,
+            }],
+        };
+        let text = serde_json::to_string(&op).expect("能序列化");
+        assert!(text.starts_with("{\"op\":\"set_keyframes\""));
+        let back: EditOp = serde_json::from_str(&text).expect("能反序列化");
+        assert_eq!(back, op);
+    }
+
+    /// 零依赖的可复现伪随机（属性测试用）。
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+
+        fn range(&mut self, lo: i64, hi: i64) -> i64 {
+            lo + (self.next() as i64) % (hi - lo)
+        }
+    }
+
+    fn random_doc(rng: &mut Lcg, gapless: bool) -> ProjectDoc {
+        let count = rng.range(2, 6) as usize;
+        let mut layers = Vec::new();
+        let mut at = rng.range(0, 5);
+        for index in 0..count {
+            let duration = rng.range(3, 16);
+            let source_in = rng.range(0, 100);
+            layers.push(layer(
+                &format!("l{index}"),
+                at,
+                at + duration,
+                Some(source_in),
+            ));
+            at += duration;
+            if !gapless {
+                at += rng.range(0, 5);
+            }
+        }
+        doc(tb(30, 1), layers)
+    }
+
+    #[test]
+    fn 属性_波纹修剪_成功必合法_失败原样返回() {
+        let mut rng = Lcg(0x0A11_CE01_5EED_1234);
+        let mut successes = 0;
+        for _ in 0..300 {
+            let original = random_doc(&mut rng, false);
+            let count = original.timeline.tracks[0].layers.len();
+            let index = rng.range(0, count as i64) as usize;
+            let target = original.timeline.tracks[0].layers[index].clone();
+            let edge = if rng.range(0, 2) == 0 {
+                TrimEdge::In
+            } else {
+                TrimEdge::Out
+            };
+            let to = match edge {
+                TrimEdge::In => target.start + rng.range(-4, target.duration() + 4),
+                TrimEdge::Out => target.end + rng.range(-target.duration() - 4, 4),
+            };
+            let op = EditOp::RippleTrim {
+                layer: target.id.clone(),
+                edge,
+                to,
+            };
+            let outcome = apply(&original, &op);
+            if !outcome.is_ok() {
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original), "{op:?}");
+                continue;
+            }
+            successes += 1;
+            assert_valid(&outcome.doc, &format!("{op:?}"));
+            let old_layers = &original.timeline.tracks[0].layers;
+            let new_layers = &outcome.doc.timeline.tracks[0].layers;
+            let shift = match edge {
+                TrimEdge::Out => to - target.end,
+                TrimEdge::In => target.start - to,
+            };
+            for old in old_layers {
+                let new = new_layers
+                    .iter()
+                    .find(|layer| layer.id == old.id)
+                    .expect("id 不丢");
+                if old.id == target.id {
+                    assert_eq!(new.start, old.start, "{op:?}: 被修剪层起点不动");
+                    assert_eq!(new.end, old.end + shift, "{op:?}: 被修剪层 end");
+                } else if old.start >= target.end {
+                    assert_eq!(
+                        (new.start, new.end),
+                        (old.start + shift, old.end + shift),
+                        "{op:?}: 同轨后续整体平移"
+                    );
+                    assert_eq!(
+                        new.source.as_ref().map(|source| source.source_in),
+                        old.source.as_ref().map(|source| source.source_in)
+                    );
+                } else {
+                    assert_eq!(new, old, "{op:?}: 前面的层一个字段都不许变");
+                }
+            }
+        }
+        assert!(successes >= 30, "成功样本太少：{successes}");
+    }
+
+    #[test]
+    fn 属性_roll_成功总长守恒且无重叠() {
+        let mut rng = Lcg(0x0B01_1D12_3456_789A);
+        let mut successes = 0;
+        for _ in 0..300 {
+            let original = random_doc(&mut rng, true);
+            let count = original.timeline.tracks[0].layers.len();
+            let index = rng.range(0, count as i64) as usize;
+            let target = original.timeline.tracks[0].layers[index].clone();
+            let to = target.start + rng.range(0, target.duration() + 15);
+            let op = EditOp::Roll {
+                layer: target.id.clone(),
+                to,
+            };
+            let outcome = apply(&original, &op);
+            if !outcome.is_ok() {
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original), "{op:?}");
+                continue;
+            }
+            successes += 1;
+            assert_valid(&outcome.doc, &format!("{op:?}"));
+            let old_layers = &original.timeline.tracks[0].layers;
+            let new_layers = &outcome.doc.timeline.tracks[0].layers;
+            let old_total: Frame = old_layers.iter().map(|layer| layer.duration()).sum();
+            let new_total: Frame = new_layers.iter().map(|layer| layer.duration()).sum();
+            assert_eq!(new_total, old_total, "{op:?}: roll 总时长守恒");
+            let old_span = old_layers.iter().map(|layer| layer.end).max().unwrap()
+                - old_layers.iter().map(|layer| layer.start).min().unwrap();
+            let new_span = new_layers.iter().map(|layer| layer.end).max().unwrap()
+                - new_layers.iter().map(|layer| layer.start).min().unwrap();
+            assert_eq!(new_span, old_span, "{op:?}: roll 外层跨度也不变");
+            let left = new_layers
+                .iter()
+                .find(|layer| layer.id == target.id)
+                .expect("左层还在");
+            assert_eq!(left.end, to);
+            assert!(
+                new_layers
+                    .iter()
+                    .any(|layer| layer.id != target.id && layer.start == to),
+                "{op:?}: 右层仍在切点处开始"
+            );
+        }
+        assert!(successes >= 30, "成功样本太少：{successes}");
+    }
+
+    #[test]
+    fn 属性_slip_成功时位置与时长不变() {
+        let mut rng = Lcg(0x0C02_5F1D_00AB_CDEF);
+        let mut successes = 0;
+        for _ in 0..300 {
+            let original = random_doc(&mut rng, false);
+            let count = original.timeline.tracks[0].layers.len();
+            let index = rng.range(0, count as i64) as usize;
+            let target = original.timeline.tracks[0].layers[index].clone();
+            let by = rng.range(-80, 80);
+            let op = EditOp::Slip {
+                layer: target.id.clone(),
+                by,
+            };
+            let outcome = apply(&original, &op);
+            if !outcome.is_ok() {
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original), "{op:?}");
+                continue;
+            }
+            successes += 1;
+            assert_valid(&outcome.doc, &format!("{op:?}"));
+            let after = outcome.doc.timeline.tracks[0]
+                .layers
+                .iter()
+                .find(|layer| layer.id == target.id)
+                .expect("层还在");
+            assert_eq!((after.start, after.end), (target.start, target.end));
+            assert_eq!(after.duration(), target.duration());
+            let mut expected = target.clone();
+            expected.source.as_mut().unwrap().source_in = after.source.as_ref().unwrap().source_in;
+            assert_eq!(after, &expected, "除 source_in 外一个字段都不许变");
+        }
+        assert!(successes >= 30, "成功样本太少：{successes}");
+    }
+
+    #[test]
+    fn 属性_slide_成功时外层跨度与选中层时长不变() {
+        let mut rng = Lcg(0x0D03_51DE_1234_ABCD);
+        let mut successes = 0;
+        for _ in 0..300 {
+            let original = random_doc(&mut rng, true);
+            let count = original.timeline.tracks[0].layers.len();
+            let index = rng.range(0, count as i64) as usize;
+            let target = original.timeline.tracks[0].layers[index].clone();
+            let by = rng.range(-12, 12);
+            let op = EditOp::Slide {
+                layer: target.id.clone(),
+                by,
+            };
+            let outcome = apply(&original, &op);
+            if !outcome.is_ok() {
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original), "{op:?}");
+                continue;
+            }
+            successes += 1;
+            assert_valid(&outcome.doc, &format!("{op:?}"));
+            let old_layers = &original.timeline.tracks[0].layers;
+            let new_layers = &outcome.doc.timeline.tracks[0].layers;
+            let old_total: Frame = old_layers.iter().map(|layer| layer.duration()).sum();
+            let new_total: Frame = new_layers.iter().map(|layer| layer.duration()).sum();
+            assert_eq!(new_total, old_total, "{op:?}: 三层总时长守恒");
+            let after = new_layers
+                .iter()
+                .find(|layer| layer.id == target.id)
+                .expect("层还在");
+            assert_eq!(
+                after.duration(),
+                target.duration(),
+                "{op:?}: 选中层时长不变"
+            );
+            assert_eq!(
+                (after.start, after.end),
+                (target.start + by, target.end + by),
+                "{op:?}: 选中层只平移"
+            );
+            let old_span = old_layers.iter().map(|layer| layer.end).max().unwrap()
+                - old_layers.iter().map(|layer| layer.start).min().unwrap();
+            let new_span = new_layers.iter().map(|layer| layer.end).max().unwrap()
+                - new_layers.iter().map(|layer| layer.start).min().unwrap();
+            assert_eq!(new_span, old_span, "{op:?}: 外层跨度不变");
+        }
+        assert!(successes >= 30, "成功样本太少：{successes}");
+    }
+
+    #[test]
+    fn 极端to_by值不panic且文档不变() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 10, Some(0)),
+                layer("b", 10, 20, Some(20)),
+                layer("c", 20, 30, Some(40)),
+            ],
+        );
+        for to in [i64::MIN, i64::MAX] {
+            for edge in [TrimEdge::In, TrimEdge::Out] {
+                let outcome = ripple_trim(&original, "a", edge, to);
+                assert!(!outcome.is_ok());
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+            }
+            let outcome = roll(&original, "a", to);
+            assert!(!outcome.is_ok());
+            assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+        }
+        for by in [i64::MIN, i64::MAX] {
+            for layer_id in ["a", "b", "c"] {
+                let outcome = slip(&original, layer_id, by);
+                assert!(!outcome.is_ok(), "slip {layer_id} by {by}");
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+            }
+            for layer_id in ["a", "b", "c"] {
+                let outcome = slide(&original, layer_id, by);
+                assert!(!outcome.is_ok(), "slide {layer_id} by {by}");
+                assert_eq!(doc_bytes(&outcome.doc), doc_bytes(&original));
+            }
+        }
+    }
+
+    // ===== N4：剪贴板（paste / duplicate / removeMany） =====
+
+    fn n4_clip_layer() -> Layer {
+        let mut c = with_gaussian(layer("c", 60, 90, Some(0)), 4.0);
+        c.opacity = 0.75;
+        c.keyframes = vec![Keyframe {
+            frame: 0,
+            target: "opacity".to_string(),
+            value: 0.2,
+            easing: Easing::Linear,
+        }];
+        c.transition_in = Some(crate::schema::TransitionSpec {
+            kind: "cross_dissolve".to_string(),
+            duration: 5,
+        });
+        c
+    }
+
+    #[test]
+    fn n4_paste_preserves_every_field_except_id_and_position() {
+        let c = n4_clip_layer();
+        let original = doc(tb(30, 1), vec![layer("a", 0, 30, Some(0)), c.clone()]);
+        let payload = vec![c.clone()];
+        let op = EditOp::Paste {
+            layers: payload,
+            timebase: tb(30, 1),
+            track: "v1".to_string(),
+            at: 120,
+        };
+        let after = assert_apply_undo_redo_bytes(&original, &op);
+        assert_valid(&after, "paste");
+        let pasted = after.timeline.tracks[0]
+            .layers
+            .iter()
+            .find(|layer| layer.id != "a" && layer.id != "c")
+            .expect("粘贴出来的新层");
+        assert_ne!(pasted.id, "c");
+        assert_eq!((pasted.start, pasted.end), (120, 150));
+        let mut normalized = pasted.clone();
+        normalized.id = c.id.clone();
+        normalized.start = c.start;
+        normalized.end = c.end;
+        assert_eq!(normalized, c, "除 id 与位置外必须逐字段相等");
+        assert_eq!(pasted.effects, c.effects);
+        assert_eq!(pasted.keyframes, c.keyframes);
+        assert_eq!(pasted.transition_in, c.transition_in);
+        // 第二次粘贴到同一位置 → 新 id 仍全局唯一（重叠会拒绝；换个落点再贴）
+        let second = paste_layers(&after, &[c.clone()], &tb(30, 1), "v1", 180);
+        assert!(second.is_ok(), "{:?}", second.issues);
+        let all_ids: Vec<&str> = second.doc.timeline.tracks[0]
+            .layers
+            .iter()
+            .map(|layer| layer.id.as_str())
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = all_ids.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            all_ids.len(),
+            "新 id 必须全局唯一：{all_ids:?}"
+        );
+    }
+
+    #[test]
+    fn n4_paste_keeps_relative_spacing_and_rejects_overlap_or_bad_timebase() {
+        let original = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 30, Some(0)), layer("b", 30, 60, Some(0))],
+        );
+        let payload = vec![layer("a", 0, 30, Some(0)), layer("b", 30, 60, Some(0))];
+        let placed = paste_layers(&original, &payload, &tb(30, 1), "v1", 100);
+        assert!(placed.is_ok(), "{:?}", placed.issues);
+        let mut spans: Vec<(Frame, Frame)> = placed.doc.timeline.tracks[0]
+            .layers
+            .iter()
+            .map(|layer| (layer.start, layer.end))
+            .collect();
+        spans.sort();
+        assert_eq!(spans, vec![(0, 30), (30, 60), (100, 130), (130, 160)]);
+
+        // 重叠 → layer_overlap 且 doc 一个字节都不动
+        let overlap = paste_layers(&original, &payload, &tb(30, 1), "v1", 20);
+        assert!(!overlap.is_ok());
+        assert!(
+            overlap
+                .issues
+                .iter()
+                .any(|issue| issue.code == "layer_overlap")
+        );
+        assert_eq!(doc_bytes(&overlap.doc), doc_bytes(&original));
+
+        // 时基不一致 → timebase_mismatch，不换算
+        let mismatch = paste_layers(&original, &payload, &tb(60, 1), "v1", 100);
+        assert!(!mismatch.is_ok());
+        assert!(
+            mismatch
+                .issues
+                .iter()
+                .any(|issue| issue.code == "timebase_mismatch")
+        );
+        assert_eq!(doc_bytes(&mismatch.doc), doc_bytes(&original));
+
+        // 没有这条轨道 / 空剪贴板
+        let no_track = paste_layers(&original, &payload, &tb(30, 1), "nope", 100);
+        assert!(
+            no_track
+                .issues
+                .iter()
+                .any(|issue| issue.code == "no_such_track")
+        );
+        let empty = paste_layers(&original, &[], &tb(30, 1), "v1", 100);
+        assert!(
+            empty
+                .issues
+                .iter()
+                .any(|issue| issue.code == "empty_clipboard")
+        );
+    }
+
+    #[test]
+    fn n4_duplicate_places_after_original_and_rejects_overlap() {
+        let original = doc(tb(30, 1), vec![layer("a", 0, 30, Some(0))]);
+        let op = EditOp::Duplicate {
+            layers: vec!["a".to_string()],
+        };
+        let after = assert_apply_undo_redo_bytes(&original, &op);
+        assert_valid(&after, "duplicate");
+        let layers = &after.timeline.tracks[0].layers;
+        assert_eq!(layers.len(), 2);
+        let copy = layers.iter().find(|layer| layer.id != "a").expect("副本");
+        assert_eq!((copy.start, copy.end), (30, 60));
+        assert_eq!(
+            copy.source,
+            layers.iter().find(|l| l.id == "a").unwrap().source
+        );
+
+        let blocked = doc(
+            tb(30, 1),
+            vec![layer("a", 0, 30, Some(0)), layer("b", 30, 60, Some(0))],
+        );
+        let blocked_out = duplicate_layers(&blocked, &["a".to_string()]);
+        assert!(!blocked_out.is_ok());
+        assert!(
+            blocked_out
+                .issues
+                .iter()
+                .any(|issue| issue.code == "layer_overlap")
+        );
+        assert_eq!(doc_bytes(&blocked_out.doc), doc_bytes(&blocked));
+        let empty = duplicate_layers(&blocked, &[]);
+        assert!(
+            empty
+                .issues
+                .iter()
+                .any(|issue| issue.code == "empty_selection")
+        );
+    }
+
+    #[test]
+    fn n4_remove_many_is_atomic() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                layer("a", 0, 30, Some(0)),
+                layer("b", 30, 60, Some(0)),
+                layer("c", 60, 90, Some(0)),
+            ],
+        );
+        let out = remove_layers(&original, &["a".to_string(), "c".to_string()]);
+        assert!(out.is_ok(), "{:?}", out.issues);
+        assert_eq!(ids(&out), vec!["b".to_string()]);
+        let missing = remove_layers(&original, &["a".to_string(), "nope".to_string()]);
+        assert!(!missing.is_ok());
+        assert_eq!(doc_bytes(&missing.doc), doc_bytes(&original));
+    }
+
+    #[test]
+    fn n4_clipboard_ops_serde_roundtrip() {
+        let paste = EditOp::Paste {
+            layers: vec![layer("c", 60, 90, Some(0))],
+            timebase: tb(30, 1),
+            track: "v1".to_string(),
+            at: 120,
+        };
+        let value = serde_json::to_value(&paste).expect("serialize");
+        assert_eq!(value["op"], "paste");
+        let back: EditOp = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(back, paste);
+        let duplicate = EditOp::Duplicate {
+            layers: vec!["c".to_string()],
+        };
+        let value = serde_json::to_value(&duplicate).expect("serialize");
+        assert_eq!(value["op"], "duplicate");
+        assert_eq!(serde_json::from_value::<EditOp>(value).unwrap(), duplicate);
+        let many = EditOp::RemoveMany {
+            layers: vec!["c".to_string()],
+        };
+        let value = serde_json::to_value(&many).expect("serialize");
+        assert_eq!(value["op"], "remove_many");
+        assert_eq!(serde_json::from_value::<EditOp>(value).unwrap(), many);
     }
 }

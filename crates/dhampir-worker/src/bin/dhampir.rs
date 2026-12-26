@@ -31,17 +31,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use dhampir_core::compose;
-use dhampir_core::effects::REGISTRY;
 use dhampir_core::overlay::{OverlaySpan, SubtitleTable, evaluate_overlay, overlay_spans};
 use dhampir_core::timeline::edit::{EditOp, TrimEdge, apply as apply_edit};
 use dhampir_core::timeline::history::History;
-use dhampir_core::timeline::host_api::{AssetInfoView, SampleView, gop_slices};
 use dhampir_core::timeline::project::{
     Asset, AssetKind, ProjectDoc, asset_reference_counts, load_doc, validate_project_doc,
 };
 use dhampir_core::timeline::schema::{Frame, TimebaseDto, TrackKind};
 use dhampir_core::timeline::subtitle::{
     AssStyle, Cue, CueStyle, ms_at_frame, parse_ass, parse_srt, to_ass, to_srt,
+};
+use dhampir_host_protocol::{
+    AssetInfoView, DanmakuFrameItemView, SampleView, TextFrameItemView, TextFrameStyleView,
+    gop_slices,
 };
 use dhampir_worker::pipeline::{
     AudioMode, RenderPlan, SourceTable, asset_timebases_with_animations, render_frames_png,
@@ -939,7 +941,7 @@ fn asset_info(file: &Path) -> Result<AssetInfoView, String> {
     // GOP 长度**由切片实测**，不写死也不猜：只有至少两段时才谈得上"间隔"。
     // 0 表示未知 —— 契约里明说此时不能按 GOP 切。
     let gop_length = if slices.len() >= 2 {
-        // `sample_count` 本身就是 u32（见 host_api.rs 的 GOP 切片类型），
+        // `sample_count` 本身就是 u32（见 dhampir-host-protocol 的 GOP 切片类型），
         // 原先套了一层 `u32::try_from` —— clippy 的 useless_conversion 是对的，去掉。
         slices[0].sample_count
     } else {
@@ -1166,7 +1168,7 @@ fn resolve_range(args: &Args, doc: &ProjectDoc) -> Result<(i64, i64), String> {
 
 /// 校验不通过就打印清单并返回退出码 2。**校验只有一份实现**，在契约层。
 fn gate(doc: &ProjectDoc) -> Option<ExitCode> {
-    let issues = validate_project_doc(doc, REGISTRY);
+    let issues = validate_project_doc(doc);
     if issues.is_ok() {
         return None;
     }
@@ -1199,7 +1201,7 @@ fn cmd_probe(args: &Args) -> Result<ExitCode, CommandError> {
         Ok(doc) => doc,
         Err(code) => return Ok(code),
     };
-    let issues = validate_project_doc(&doc, REGISTRY);
+    let issues = validate_project_doc(&doc);
     // 校验有 error 就让退出码说话 —— 调用方不该去解析 JSON 才知道失败了。
     // 但 stdout 上仍然给完整清单：**退出码与内容是两件事**。
     let code = if issues.is_ok() {
@@ -1821,7 +1823,7 @@ fn cmd_import(args: &Args) -> Result<ExitCode, CommandError> {
         None => doc.assets.push(built.clone()),
     }
 
-    let issues = validate_project_doc(&doc, REGISTRY);
+    let issues = validate_project_doc(&doc);
     if args.write {
         // 写回：pretty + 结尾换行。**migrated_from 是 serde(skip) 的，不会进文件。**
         let text = serde_json::to_string_pretty(&doc).map_err(|error| error.to_string())?;
@@ -2095,7 +2097,7 @@ fn sidecar_text(
 /// 就得在每个元素上带一个种类标签，而那与"这里是纯结构"的定位冲突。
 ///
 /// 键名与预览宿主的 `dhampir_project_text_frame`、
-/// `dhampir-timeline::host_api::OverlayView` **逐字段同名**：
+/// `dhampir_host_protocol::OverlayView` **逐字段同名**：
 /// `items[{text,rect}]`、`danmaku[{text,rect,lane,enter,exit}]`、`color`、`outline`、
 /// `dropped_lines`、`dropped_danmaku`、`subtitle_assets` —— 三处同名，
 /// 比对时不需要一张映射表（映射表自己会漂）。
@@ -2133,11 +2135,15 @@ fn cmd_subtitle(args: &Args) -> Result<ExitCode, CommandError> {
     let overlay = evaluate_overlay(&doc.timeline, frame, sequence, Some(&table));
     let (items, danmaku, dropped_lines, dropped_danmaku) = match overlay {
         Some(overlay) => (
-            overlay.items.iter().map(text_item_json).collect::<Vec<_>>(),
+            overlay
+                .items
+                .iter()
+                .map(text_frame_item)
+                .collect::<Vec<_>>(),
             overlay
                 .danmaku
                 .iter()
-                .map(danmaku_item_json)
+                .map(danmaku_frame_item)
                 .collect::<Vec<_>>(),
             overlay.dropped_lines,
             overlay.dropped_danmaku,
@@ -2152,7 +2158,7 @@ fn cmd_subtitle(args: &Args) -> Result<ExitCode, CommandError> {
         "items": items,
         "danmaku": danmaku,
         // ⚠️ **字幕与弹幕都没有帧级的 `"style"` 了** —— 两者的轨道级样式
-        // 都跟着**每个 item** 走（`text_item_json` / `danmaku_item_json` 里的 `"style"`）。
+        // 都跟着**每个 item** 走（`text_frame_item` / `danmaku_frame_item` 里的 `"style"`）。
         //
         // 这里曾经有 `"subtitle_style"` / `"danmaku_style"` 两个键，它们是两个
         // **共享槽**的残影：循环里每轨整份重写、只留最后一份 ⇒
@@ -2163,133 +2169,44 @@ fn cmd_subtitle(args: &Args) -> Result<ExitCode, CommandError> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `{color, outline, stroke_px, stroke_color, shadow_*}` —— 三处同名。
+/// worker 的 8 键画法：共享的 [`TextFrameStyleView`] 里去掉 wasm 才有的 4 个键。
 ///
-/// 阴影那四个键与 wasm 的 `text_style_json`、`host_api::TextStyleView` **逐字段同名**：
-/// 两端比对靠的就是这一份同名（`scripts/web-check.mjs` 的 `compareTextStyle`）。
-fn text_style_json(style: &dhampir_core::overlay::TextStyle) -> serde_json::Value {
-    serde_json::json!({
-        "color": style.color,
-        "outline": style.outline,
-        "stroke_px": style.stroke_px,
-        "stroke_color": style.stroke_color,
-        "shadow_color": style.shadow_color,
-        "shadow_dx_px": style.shadow_dx_px,
-        "shadow_dy_px": style.shadow_dy_px,
-        "shadow_blur_px": style.shadow_blur_px,
-    })
+/// ⚠️ **S4 记录下来的形状漂移**（自 97ad124 起）：wasm 的 `text_frame_style` 发 12 键
+/// （含 `outer_stroke_px` / `outer_stroke_color` / `family` / `weight`），worker 只发
+/// 8 键。S4 只把两边的形状收进同一个 host_api 类型 —— `TextFrameStyleView` 的那 4 个
+/// 字段是 `Option`，这里留 `None` ⇒ 不进 JSON，**键集保持原样**。补齐要另升 host_api
+/// 版本（跨端形状变更），不在 S4 做。
+fn text_style_view(style: &dhampir_core::overlay::TextStyle) -> TextFrameStyleView {
+    TextFrameStyleView {
+        outer_stroke_px: None,
+        outer_stroke_color: None,
+        family: None,
+        weight: None,
+        ..dhampir_host_protocol::text_frame_style_view!(style)
+    }
 }
 
-/// `{text, rect}` —— 与预览宿主的 `text_item_json`、`host_api::TextItemView` 同一形状。
+/// 一条字幕条目 → [`TextFrameItemView`]。与预览宿主同一形状。
 ///
-/// **三处逐字段同名**（见 `dhampir-timeline::host_api::OverlayView` 的说明），
-/// 所以这里不写"另一个字段名"：比对两端靠的就是这一份同名，映射表自己会漂。
-fn text_item_json(item: &dhampir_core::overlay::TextItem) -> serde_json::Value {
-    serde_json::json!({
-        "text": item.text,
-        "rect": {
-            "x": item.rect.x,
-            "y": item.rect.y,
-            "width": item.rect.width,
-            "height": item.rect.height,
-        },
-        // 淡入淡出：两端都要能对账"这一帧多透明、偏了多少"。
-        "opacity": item.opacity,
-        "dy_px": item.dy_px,
-        // **横向偏移**（T4 抖动）。与 wasm 侧 `text_item_json` **逐字段同名** ——
-        // 漏在任一端就是"预览与成片各抖各的"，而两端**各自都看不出来**。
-        "dx_px": item.dx_px,
-        // **逐条颜色**：同一轨里不同的条可以不一样（ASS 的 `\c`）。
-        "color": item.color,
-        // 字号与**这一条被缩了多少**。JS 侧栅格化要用它们：
-        // 字号决定 `ctx.font`，缩放决定**描边宽度**（参照 `swEff = sw * scale`）。
-        "font_ratio": item.font_ratio,
-        "scale": item.scale,
-        // **高亮分段**（`.hl`），颜色已由求值层解析好。
-        // 空数组 = 没有标记，宿主走"一次画完"的老路（既有工程逐字节不变）。
-        "parts": item
-            .parts
-            .iter()
-            .map(|r| serde_json::json!({ "text": r.text, "color": r.color }))
-            .collect::<Vec<_>>(),
-        // **逐字格子（P3，2026-10-13）**：每个字的位置 + 这一帧它自己的变换。
-        //
-        // ⚠️⚠️ **必须导出** —— 这是"预览↔成片逐字对拍"的**唯一**依据。
-        //    不导出的话 P4 判据只能比整行，而"整行一样、逐字不一样"
-        //    正是逐字功能最典型的失败模式（预览里散开了、成片里没有）。
-        //    ⚠️ 本仓已经栽过**四次**同形状的坑：`color` / `font_ratio` /
-        //       `scale` / `parts` 都曾漏在预览侧的导出里，而两端**各自都看不出来**。
-        //    空数组 = 这一条没有逐字效果（宿主走老路）。
-        "cells": item
-            .cells
-            .iter()
-            .map(|c| {
-                serde_json::json!({
-                    // 字符本身：对拍时**要能认出是哪一个字**，
-                    // 否则"第 3 个字"在两端可能指到不同的字上（零宽字符、
-                    // 组合记号的存在让"序号"与"字形"不是一一对应）。
-                    "ch": c.ch.to_string(),
-                    "offset_em": c.offset_em,
-                    "advance_em": c.advance_em,
-                    "scale": c.scale,
-                    "rotation_deg": c.rotation_deg,
-                    "offset_x_em": c.offset_x_em,
-                    "offset_y_em": c.offset_y_em,
-                })
-            })
-            .collect::<Vec<_>>(),
-        // ⚠️ **这一条所属轨的轨道级样式跟着条目走**（不是全帧一份共享的）。
-        //
-        // 这里曾经把 `subtitle_style` 放在**帧级**输出一份，而求值层那份来自一个
-        // "每轨整份重写、循环结束只留最后一份"的共享槽 ⇒ **两条字幕轨并存时，
-        // 前面那条轨的轨道级样式（描边 / 阴影 / 底衬 / 字体族…）全部失效**。
-        // 详见 `dhampir_core::overlay::TextItem::track_style`。
-        //
-        // 与 wasm 侧 `text_item_json` **逐字段同名** —— 漏在任一端就是
-        // "预览与成片不一样"，而两端各自都看不出来。
-        "style": text_style_json(&item.track_style),
-    })
+/// worker 的 `subtitle` 输出**把样式挂在条目上**（`style`），wasm 的 `text_frame`
+/// 则把样式放在 `placements[].style` 与帧级 `subtitle_style` / `danmaku_style`
+/// 上 —— 所以共享的 `TextFrameItemView.style` 是 `Option`：这里 `Some`，wasm 留 `None`。
+fn text_frame_item(item: &dhampir_core::overlay::TextItem) -> TextFrameItemView {
+    TextFrameItemView {
+        style: Some(text_style_view(&item.track_style)),
+        ..dhampir_host_protocol::text_frame_item_view!(item)
+    }
 }
 
-/// `{text, rect, lane, enter, exit}` —— 与预览宿主、`host_api::DanmakuItemView` 同一形状。
+/// 一条弹幕 → [`DanmakuFrameItemView`]。与预览宿主同一形状。
 ///
-/// `lane` / `enter` / `exit` **必须给**：只比矩形的话，「泳道被分配错了」（两条换了位置）
-/// 在单帧里可能完全看不出来 —— 而那正是两端最容易漂的地方。
-///
-/// 这里的 `rect` 是**这一帧**的滚动位置（`danmaku::rect_at` 是时间的函数），
-/// 不是像字幕那样的固定居中矩形。要"这条弹幕最终停在哪个泳道、活在哪几帧"，
-/// 看 `lane` / `enter` / `exit` 三个字段。
-fn danmaku_item_json(item: &dhampir_core::overlay::DanmakuTextItem) -> serde_json::Value {
-    let mut value = text_item_json(&dhampir_core::overlay::TextItem {
-        text: item.text.clone(),
-        rect: item.rect,
-        opacity: item.opacity,
-        dy_px: item.dy_px,
-        // 弹幕**不做横向抖动**（T4 的 `shake_*` 是字幕轨的字段，
-        // `DanmakuSpec` 上没有）。恒 0 ⇒ 与改动前画在同一个位置。
-        dx_px: 0.0,
-        color: item.color,
-        font_ratio: item.font_ratio,
-        // 弹幕不缩字（参照的弹幕没有缩字逻辑）；这里是从弹幕条目转出来的。
-        scale: 1.0,
-        // 弹幕没有 `.hl` 标记（参照的弹幕路径也不解析它）。
-        parts: Vec::new(),
-        cells: Vec::new(),
-        // 弹幕的轨道级样式（现在是**逐条**的 `DanmakuTextItem::track_style`）。
-        // 这个字段只为复用 `text_item_json` 的序列化形状而填。
-        track_style: item.track_style.clone(),
-        // ⚠️ 弹幕**不做旋转 / 非等比压缩**（T1 那两个字段是**字幕轨**的：
-        // `DanmakuSpec` 上没有对应旋钮，`evaluate_overlay` 的弹幕那半边也不填它们）。
-        // 恒 0.0 / 1.0 ⇒ 与改动前画在同一个位置、同一个形状。
-        rotation_deg: 0.0,
-        scale_y: 1.0,
-    });
-    value["lane"] = serde_json::json!(item.lane);
-    value["enter"] = serde_json::json!(item.enter);
-    value["exit"] = serde_json::json!(item.exit);
-    // **逐条的滚动时长**：`rect` 是它的函数，两端要对账就得看得见它。
-    value["travel_frames"] = serde_json::json!(item.travel_frames);
-    value
+/// `lane` / `enter` / `exit` / `travel_frames` 一定要给：只比矩形的话，
+/// 「泳道被分配错了」在单帧里可能完全看不出来。
+fn danmaku_frame_item(item: &dhampir_core::overlay::DanmakuTextItem) -> DanmakuFrameItemView {
+    DanmakuFrameItemView {
+        style: Some(text_style_view(&item.track_style)),
+        ..dhampir_host_protocol::danmaku_frame_item_view!(item)
+    }
 }
 
 /// 历史层的默认上限（**条**）。一条是一份整份快照，所以这个数别往上开。
@@ -2381,7 +2298,7 @@ fn record_edit(
     doc: ProjectDoc,
     op: &EditOp,
 ) -> Result<ExitCode, CommandError> {
-    let outcome = apply_edit(&doc, REGISTRY, op);
+    let outcome = apply_edit(&doc, op);
     if args.write && outcome.is_ok() {
         let label = if outcome.summary.is_empty() {
             "编辑".to_string()
@@ -2519,7 +2436,7 @@ fn cmd_batch(args: &Args) -> Result<ExitCode, CommandError> {
     let mut current = doc.clone();
     let mut summaries: Vec<String> = Vec::new();
     for (line, op) in &ops {
-        let outcome = apply_edit(&current, REGISTRY, op);
+        let outcome = apply_edit(&current, op);
         if !outcome.is_ok() {
             let issues: Vec<serde_json::Value> = outcome
                 .issues
@@ -3824,7 +3741,7 @@ mod tests {
     #[test]
     fn 素材表把相对_uri_挂到_asset_root_上() {
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
                 "assets":[{"id":"a.mp4","kind":"video","uri":"proxy.mp4"},
                           {"id":"b.mp4","kind":"video","uri":"C:/abs/b.mp4"},
                           {"id":"c.mp4","kind":"video","uri":""}]}"#,
@@ -3940,7 +3857,7 @@ mod tests {
     fn 素材表里的绝对_uri_在_linux_上也不挂到_asset_root_() {
         // 工程文件是别的宿主写的，所以这条判据必须在**两个平台上都成立**。
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
                 "assets":[{"id":"d.mp4","kind":"video","uri":"C:\\abs\\d.mp4"},
                           {"id":"e.mp4","kind":"video","uri":"c:/abs/e.mp4"},
                           {"id":"f.mp4","kind":"video","uri":"C:rel.mp4"},
@@ -3964,7 +3881,7 @@ mod tests {
     #[test]
     fn 兜底登记表只补工程文件没登记的_id() {
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
                 "assets":[{"id":"a.mp4","kind":"video","uri":"real.mp4"}]}"#,
         )
         .expect("能载入");
@@ -3991,7 +3908,7 @@ mod tests {
     #[test]
     fn 输出尺寸缺省取工程文件的渲染提示() {
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]},
                 "render_hints":{"width":1280,"height":720,"format":"mp4"}}"#,
         )
         .expect("能载入");
@@ -4008,7 +3925,7 @@ mod tests {
     #[test]
     fn 音轨要被列出来而不是被笼统地说成不支持() {
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},
                 "tracks":[{"id":"v1","kind":"video","layers":[]},
                           {"id":"a1","kind":"audio","layers":[]},
                           {"id":"a2","kind":"audio","layers":[]}]}}"#,
@@ -4023,7 +3940,7 @@ mod tests {
     #[test]
     fn 空时间线的帧区间是空的() {
         let doc = load_doc(
-            r#"{"project_schema":1,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]}}"#,
+            r#"{"project_schema":2,"timeline":{"schema":2,"timebase":{"num":30,"den":1},"tracks":[]}}"#,
         )
         .expect("能载入");
         // 空工程 -> end=0 -> to = -1 < from = 0，要报错而不是"出 0 帧"。

@@ -23,8 +23,8 @@
 // # 两个"版本"是两回事（2026-10-03 拆开）
 //
 //     version         产品版本（如 0.2.0）← 根 Cargo.toml [workspace.package]
-//     project_schema  工程文件契约（1）   ← dhampir-timeline/src/project.rs
-//     host_api        wasm 导出面契约（6）← dhampir-timeline/src/host_api.rs
+//     project_schema  工程文件契约（2）   ← dhampir-timeline/src/project.rs
+//     host_api        wasm 导出面契约（9）← dhampir-host-protocol/src/lib.rs
 //
 // 产物目录以前叫 `dhampir-<schema>+<sha>`（如 `dhampir-1+9db716b`）—— 名字里的 `1` 是
 // **schema 版本**。问题是 schema **兼容变更时根本不动**，于是一堆内容不同的产物共用一个名字，
@@ -141,10 +141,10 @@ function projectSchemaVersion() {
 ///
 /// 同一条纪律：读不到就**失败**，不猜。猜出来的版本号比没有更坏。
 function hostApiVersion() {
-  const src = readFileSync(join(REPO, 'crates/dhampir-timeline/src/host_api.rs'), 'utf8');
+  const src = readFileSync(join(REPO, 'crates/dhampir-host-protocol/src/lib.rs'), 'utf8');
   const m = src.match(/pub const HOST_API_VERSION:\s*u32\s*=\s*(\d+)\s*;/);
   if (!m) {
-    console.error('✗ 读不出 HOST_API_VERSION（在 crates/dhampir-timeline/src/host_api.rs）——');
+    console.error('✗ 读不出 HOST_API_VERSION（在 crates/dhampir-host-protocol/src/lib.rs）——');
     console.error('  它是 wasm 导出面与下游宿主之间的契约版本，读不到就**不许猜**，直接失败。');
     process.exit(1);
   }
@@ -298,7 +298,7 @@ if (has('--bundle-licenses')) run('node', ['scripts/licenses.mjs', '--bundle', o
 writeFileSync(join(out, 'VERSION'), [
   // `version` 与 `project_schema` **必须都在、且是两回事**：
   //   version        产品版本（如 0.2.0）—— 人读、"这一版是哪一版"、Release 资产名
-  //   project_schema 工程文件契约（1）—— 底座拿它拒错版工程
+  //   project_schema 工程文件契约（2）—— 底座拿它拒错版工程
   // 合成一条会让"兼容变更"（schema 不动、产品动了）表达不出来。
   'version=' + release,
   'project_schema=' + schema,

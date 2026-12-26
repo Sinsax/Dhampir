@@ -24,16 +24,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::layer::{
     AssetTimebases, LAYER_SCHEMA_VERSION, LAYER_SCHEMA_VERSION_V2, LAYER_SCHEMA_VERSION_V3,
-    TimelineV2, migrate_v1_to_v2, migrate_v2_to_v3, migrate_v3_to_v4, source_frame_at_rate,
-    validate_timeline_v2,
+    TimelineV2, migrate_v2_to_v3, migrate_v3_to_v4, source_frame_at_rate,
+    validate_timeline_v2_with,
 };
 use crate::schema::{
-    EffectSpec, Frame, Issue, Project, TRANSFORM_TARGETS, TimebaseDto, TrackKind,
-    parse_effect_target,
+    EffectSpec, Frame, Issue, TRANSFORM_TARGETS, TimebaseDto, TrackKind, parse_effect_target,
 };
 
 /// 壳的版本。与契约版本**互相独立**：壳可以到 v3 而契约还在 v2。
-pub const PROJECT_SCHEMA_VERSION: u32 = 1;
+pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 
 /// 谁生成了这份工程。出问题时第一个要问的东西。
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -134,32 +133,6 @@ pub struct Asset {
     pub note: String,
 }
 
-/// 应用状态。**渲染时忽略** —— 它不该影响出片结果。
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct View {
-    #[serde(default)]
-    pub playhead: Frame,
-    #[serde(default)]
-    pub selection: Option<String>,
-    #[serde(default = "default_zoom")]
-    pub zoom: f32,
-}
-
-fn default_zoom() -> f32 {
-    1.0
-}
-
-impl Default for View {
-    fn default() -> Self {
-        Self {
-            playhead: 0,
-            selection: None,
-            zoom: 1.0,
-        }
-    }
-}
-
 /// 输出的**建议值**，宿主可覆盖（预览尺寸归宿主这条判断不变）。
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -254,8 +227,6 @@ pub struct ProjectDoc {
     /// 渲染契约，**原样内嵌** —— 不拍平，这样 `doc.timeline` 直接可以喂给渲染器。
     pub timeline: TimelineV2,
     #[serde(default)]
-    pub view: View,
-    #[serde(default)]
     pub render_hints: RenderHints,
     /// 下游放自己的东西，不污染契约。
     #[serde(default)]
@@ -328,7 +299,6 @@ pub fn shell_from_timeline(timeline: TimelineV2) -> ProjectDoc {
         meta: Meta::default(),
         assets,
         timeline,
-        view: View::default(),
         render_hints: RenderHints::default(),
         extensions: BTreeMap::new(),
         migrated_from: None,
@@ -419,11 +389,10 @@ impl ProjectDoc {
     }
 }
 
-/// 载入一份工程。**接受三种形态**：
+/// 载入一份工程。**接受两种形态**：
 ///
 /// 1. 工程文件（顶层有 `project_schema`）—— 直接用；
-/// 2. **裸契约 v1**（顶层是 `schema: 1`）—— 迁移到 v2 再包壳；
-/// 3. **裸契约 v2** —— 直接包壳。
+/// 2. **裸契约 v2 / v3 / v4**（顶层是 `schema`）—— 旧版本一级一级升到当前版本再包壳。
 ///
 /// 裸契约是**兼容形态，不再扩展**；写入一律写工程文件。
 /// 判定规则刻意做得简单（看顶层有没有 project_schema），因为复杂的判定规则本身就是 bug 来源。
@@ -452,17 +421,6 @@ pub fn load_doc(text: &str) -> Result<ProjectDoc, String> {
         return Ok(doc);
     }
 
-    // ---- 裸契约 v1：v1 → v2 → v3，两级都走完 ----
-    let version = value.get("schema").and_then(serde_json::Value::as_u64);
-    if version == Some(1) {
-        let project: Project =
-            serde_json::from_value(value).map_err(|e| format!("v1 契约字段不符：{e}"))?;
-        let v2 = migrate_v1_to_v2(&project).map_err(|e| e.to_string())?;
-        let mut doc = shell_from_timeline(migrate_v3_to_v4(&migrate_v2_to_v3(&v2)));
-        doc.migrated_from = Some(1);
-        return Ok(doc);
-    }
-
     // ---- 裸契约 v2 或 v3 ----
     let timeline: TimelineV2 =
         serde_json::from_value(value).map_err(|e| format!("v2/v3 契约字段不符：{e}"))?;
@@ -485,7 +443,12 @@ pub fn load_doc(text: &str) -> Result<ProjectDoc, String> {
 ///
 /// **错误格式完全复用契约层那一套**（Issue 的 code/path/message），不新造 ——
 /// 已经有一条测试钉住它能直接进 JSON 给 UI 用，再造一套等于让 UI 认两种。
-pub fn validate_project_doc(doc: &ProjectDoc, effects: &[EffectSpec]) -> DocIssues {
+pub fn validate_project_doc(doc: &ProjectDoc) -> DocIssues {
+    validate_project_doc_with(doc, dhampir_effects::REGISTRY)
+}
+
+/// 同 [`validate_project_doc`]，但用调用方给的登记表（测试 / 自定义注册表用）。
+pub fn validate_project_doc_with(doc: &ProjectDoc, effects: &[EffectSpec]) -> DocIssues {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -755,7 +718,7 @@ pub fn validate_project_doc(doc: &ProjectDoc, effects: &[EffectSpec]) -> DocIssu
     // v3 改的是 source_in 的**单位**（见 layer::migrate_v2_to_v3）。
     // 素材帧率与时间线一致时行为完全相同；不一致时 local_frame 从"按帧数累加"
     // 变成"按时间换算"，画面节奏会变 —— 那不是 bug，但它**必须是可见的**。
-    if matches!(doc.migrated_from, Some(LAYER_SCHEMA_VERSION_V2) | Some(1)) {
+    if doc.migrated_from == Some(LAYER_SCHEMA_VERSION_V2) {
         for (index, asset) in doc.assets.iter().enumerate() {
             let Some(timebase) = asset.timebase else {
                 continue;
@@ -948,7 +911,7 @@ pub fn validate_project_doc(doc: &ProjectDoc, effects: &[EffectSpec]) -> DocIssu
     }
 
     // ---- 契约层：错误原样冒泡，path 前缀由它自己给出 ----
-    errors.extend(validate_timeline_v2(&doc.timeline, effects));
+    errors.extend(validate_timeline_v2_with(&doc.timeline, effects));
 
     DocIssues { errors, warnings }
 }
@@ -1033,7 +996,6 @@ mod tests {
             meta: Meta::default(),
             assets,
             timeline: timeline(layers),
-            view: View::default(),
             render_hints: RenderHints::default(),
             extensions: BTreeMap::new(),
             migrated_from: None,
@@ -1064,7 +1026,7 @@ mod tests {
 
     /// 跑一次校验，只看错误码。
     fn validate_codes(d: &ProjectDoc) -> Vec<String> {
-        validate_project_doc(d, &[])
+        validate_project_doc_with(d, &[])
             .errors
             .iter()
             .map(|i| i.code.clone())
@@ -1145,7 +1107,7 @@ mod tests {
         let mut anim = asset("anim", None);
         anim.kind = AssetKind::ImageSequence;
         let d = doc(vec![anim], vec![layer_with("l1", 0, 30, Some("anim"), 0)]);
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert!(
             codes(&issues.errors).contains(&"image_sequence_needs_frame_count"),
             "应当报动图缺帧数，实得 {:?}",
@@ -1167,7 +1129,7 @@ mod tests {
         let mut anim = asset("anim", Some(0));
         anim.kind = AssetKind::ImageSequence;
         let d = doc(vec![anim], vec![layer_with("l1", 0, 30, Some("anim"), 0)]);
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert!(
             codes(&issues.errors).contains(&"image_sequence_bad_frame_count"),
             "帧数 0 要报错，实得 {:?}",
@@ -1183,7 +1145,7 @@ mod tests {
         let mut still = asset("logo", None);
         still.kind = AssetKind::Image;
         let d = doc(vec![still], vec![layer_with("l1", 0, 30, Some("logo"), 0)]);
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert!(
             issues.is_ok(),
             "静态图不该被要求给帧数：{:?}",
@@ -1197,7 +1159,7 @@ mod tests {
         anim.kind = AssetKind::ImageSequence;
         // 12 帧的素材，取 0..12 正好取完（左闭右开）。
         let d = doc(vec![anim], vec![layer_with("l1", 0, 12, Some("anim"), 0)]);
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert!(
             issues.is_ok(),
             "合法的动图工程不该报错：{:?}",
@@ -1206,12 +1168,34 @@ mod tests {
     }
 
     #[test]
+    fn 默认入口用唯一注册表认识已登记的特效() {
+        let mut layer = layer_with("l1", 0, 30, None, 0);
+        layer.effects = vec![crate::schema::Effect {
+            kind: "gaussian_blur".to_string(),
+            params: [("radius".to_string(), 4.0)].into_iter().collect(),
+            ..Default::default()
+        }];
+        let d = doc(vec![], vec![layer]);
+        assert!(
+            validate_project_doc(&d).is_ok(),
+            "默认入口应当用唯一注册表认 gaussian_blur"
+        );
+        let empty = validate_project_doc_with(&d, &[]);
+        assert!(
+            codes(&empty.errors)
+                .iter()
+                .any(|code| *code == "unknown_effect"),
+            "空表仍然应当报 unknown_effect，证明确实读了传入的表：{:?}",
+            codes(&empty.errors)
+        );
+    }
+    #[test]
     fn 合法工程文件没有问题() {
         let d = doc(
             vec![asset("a", Some(100))],
             vec![layer_with("l1", 0, 30, Some("a"), 10)],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc(&d);
         assert!(issues.is_ok(), "不该有错误：{:?}", codes(&issues.errors));
         assert!(issues.warnings.is_empty());
     }
@@ -1222,7 +1206,7 @@ mod tests {
             vec![asset("a", None)],
             vec![layer_with("l1", 0, 30, Some("b"), 0)],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert_eq!(codes(&issues.errors), vec!["unknown_asset"]);
         assert!(
             issues.errors[0].path.contains("source.asset_id"),
@@ -1239,7 +1223,7 @@ mod tests {
             vec![asset("a", Some(100))],
             vec![layer_with("l1", 0, 30, Some("a"), 90)],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert_eq!(codes(&issues.errors), vec!["source_range_exceeded"]);
         assert!(
             issues.errors[0].message.contains("100"),
@@ -1251,7 +1235,7 @@ mod tests {
             vec![asset("a", Some(100))],
             vec![layer_with("l1", 0, 30, Some("a"), 70)],
         );
-        assert!(validate_project_doc(&ok, &[]).is_ok());
+        assert!(validate_project_doc_with(&ok, &[]).is_ok());
     }
 
     #[test]
@@ -1262,7 +1246,7 @@ mod tests {
             vec![asset("a", None)],
             vec![layer_with("l1", 0, 30, Some("a"), 999)],
         );
-        assert!(validate_project_doc(&d, &[]).is_ok());
+        assert!(validate_project_doc_with(&d, &[]).is_ok());
     }
 
     #[test]
@@ -1273,7 +1257,7 @@ mod tests {
             vec![asset("a", None), second],
             vec![layer_with("l1", 0, 30, Some("a"), 0)],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         let got = codes(&issues.errors);
         assert!(got.contains(&"asset_id_duplicate"), "得到 {got:?}");
         assert!(got.contains(&"asset_uri_empty"), "得到 {got:?}");
@@ -1285,7 +1269,7 @@ mod tests {
             vec![asset("a", None), asset("b", None)],
             vec![layer_with("l1", 0, 30, Some("a"), 0)],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert!(issues.is_ok(), "警告不该阻断载入");
         assert_eq!(codes(&issues.warnings), vec!["unused_asset"]);
     }
@@ -1295,7 +1279,7 @@ mod tests {
         let mut d = doc(vec![], vec![]);
         d.project_schema = 99;
         d.assets.push(asset("", None)); // 顺带塞一个坏资产
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         assert_eq!(
             codes(&issues.errors),
             vec!["unsupported_project_schema"],
@@ -1313,16 +1297,16 @@ mod tests {
                 layer_with("l2", 20, 40, Some("a"), 0),
             ],
         );
-        let issues = validate_project_doc(&d, &[]);
+        let issues = validate_project_doc_with(&d, &[]);
         let got = codes(&issues.errors);
         assert!(got.contains(&"layer_overlap"), "得到 {got:?}");
     }
 
     #[test]
     fn 裸契约载入会合成资产表() {
-        // v1 裸契约：source 是裸字符串，合成出来的资产表是**最小可用**的。
-        let v1 = r#"{"schema":1,"timebase":{"num":60,"den":1},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","source":"a.mp4","source_in":0,"track_at":0,"duration":10,"transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation_deg":0.0},"opacity":1.0}]}]}"#;
-        let d = load_doc(v1).expect("v1 裸契约应当能载入");
+        // v2 裸契约：source 是资产引用，合成出来的资产表是**最小可用**的。
+        let bare = r#"{"schema":4,"timebase":{"num":60,"den":1},"tracks":[{"id":"v1","kind":"video","layers":[{"id":"c1","start":0,"end":10,"source":{"asset_id":"a.mp4","source_in":0}}]}]}"#;
+        let d = load_doc(bare).expect("v2 裸契约应当能载入");
         assert_eq!(d.project_schema, PROJECT_SCHEMA_VERSION, "载入后一律是壳");
         assert_eq!(d.assets.len(), 1);
         assert_eq!(d.assets[0].id, "a.mp4");
@@ -1331,7 +1315,7 @@ mod tests {
             d.assets[0].frame_count.is_none(),
             "裸契约里没有长度信息，不能瞎编"
         );
-        assert_eq!(d.timeline.schema, LAYER_SCHEMA_VERSION, "应当已迁移到 v2");
+        assert_eq!(d.timeline.schema, LAYER_SCHEMA_VERSION, "应当已是当前版本");
         assert_eq!(d.timeline.tracks[0].layers[0].end, 10);
     }
 

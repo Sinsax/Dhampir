@@ -21,6 +21,7 @@ path = "src/bin/dhampir.rs"
 [dependencies]
 dhampir-core = { workspace = true }
 dhampir-media = { workspace = true }
+dhampir-host-protocol = { workspace = true }
 # native 宿主在这里、也只在这里开后端 feature。
 # core 里不开（会把 wasm32 编译打死），wasm 宿主里开 "webgpu"。
 wgpu = { workspace = true, features = ["vulkan", "dx12", "metal"] }

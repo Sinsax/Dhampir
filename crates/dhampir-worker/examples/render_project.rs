@@ -17,14 +17,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use dhampir_core::compose;
-use dhampir_core::effects::REGISTRY;
 use dhampir_core::gpu::NATIVE_BACKENDS;
+use dhampir_core::overlay::SubtitleTable;
 use dhampir_core::readback;
 use dhampir_core::render::{
     RenderSpace, SourceResolver, TimelineRenderer, synthetic_seed_for_source_frame,
     synthetic_source_rgba8,
 };
-use dhampir_core::timeline::schema::{Project, validate_project_with_effects};
+use dhampir_core::timeline::project::{load_doc, validate_project_doc};
 use dhampir_core::wgpu;
 use dhampir_worker::baseline::open_leg;
 
@@ -128,12 +128,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let text = std::fs::read_to_string(project_path)?;
-    let project: Project = serde_json::from_str(&text)?;
-    let issues = validate_project_with_effects(&project, REGISTRY);
-    if !issues.is_empty() {
+    let doc = load_doc(&text)?;
+    let issues = validate_project_doc(&doc);
+    if !issues.is_ok() {
         eprintln!("工程没通过校验：{issues:#?}");
         std::process::exit(2);
     }
+    let assets = doc.asset_timebases();
 
     let (ctx, _init) = open_leg(NATIVE_BACKENDS)?;
     let out_dir = PathBuf::from(out_dir);
@@ -142,9 +143,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let renderer = TimelineRenderer::new(&ctx.device, FORMAT);
     let mut resolver = CachedSources::new(&ctx.device, &ctx.queue);
     let mut rows: Vec<String> = Vec::new();
+    // 这个示例不加载字幕素材（样本工程也没有字幕轨）。空表 → None；
+    // 显式评估是为了守住「渲染帧又读时间线的文件必须评估 overlay」的结构规则。
+    let subtitles = SubtitleTable::new();
 
     for frame in frames {
-        let composite = compose::evaluate(&project, frame);
+        let composite = compose::evaluate_v2_with_assets(&doc.timeline, frame, Some(&assets));
+        let _ = dhampir_core::overlay::evaluate_overlay(
+            &doc.timeline,
+            frame,
+            doc.sequence_size(),
+            Some(&subtitles),
+        );
         let target = ctx.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("dhampir sample target"),
             size: wgpu::Extent3d {

@@ -11,11 +11,10 @@
 //!   **它不认识素材** —— 实拍片段、调整图层、纯色、占位符都只需要这一层；
 //! - **拓展**（[`Layer`] 的可选字段）：素材引用、特效、转场、关键帧。
 //!
-//! # 与 v1 的关系
+//! # 版本
 //!
-//! v2 的**渲染语义与 v1 完全一致** —— 它只是把 v1 的隐含假设显式化并补上缺失的字段。
-//! 所以迁移只做字段搬运，不需要重新判定渲染结果；
-//! 最终判据是「同一份工程在 v1 与 v2 下出片**逐字节相同**」。
+//! 当前契约版本是 [`LAYER_SCHEMA_VERSION`]（v4）。v1 的 `Clip` 模型与 `schema::Project`
+//! 已删除，迁移梯子只剩 v2 → v3 → v4（见 [`migrate_v2_to_v3`] / [`migrate_v3_to_v4`]）。
 //!
 //! # 时间：为什么是 start/end 而不是 start+duration
 //!
@@ -29,7 +28,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::schema::{
-    Effect, EffectSpec, Frame, Issue, Keyframe, Project, TimebaseDto, TrackKind, TransitionSpec,
+    Effect, EffectSpec, Frame, Issue, Keyframe, TimebaseDto, TrackKind, TransitionSpec,
 };
 
 /// 当前契约版本。
@@ -38,7 +37,7 @@ pub const LAYER_SCHEMA_VERSION: u32 = 4;
 /// v3 的版本号。**留着是因为迁移梯子要它** —— 与 V2 同理。
 pub const LAYER_SCHEMA_VERSION_V3: u32 = 3;
 
-/// v2 的版本号。**留着是因为迁移梯子要它**：v1 → v2 → v3 是一级一级走的，
+/// v2 的版本号。**留着是因为迁移梯子要它**：v2 → v3 → v4 是一级一级走的，
 /// 每一步都必须产出一个"当时那个版本"的中间物，否则中间那一级没有名字。
 pub const LAYER_SCHEMA_VERSION_V2: u32 = 2;
 
@@ -1302,107 +1301,6 @@ pub struct TimelineV2 {
     pub tracks: Vec<TrackV2>,
 }
 
-/// 迁移失败的原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MigrateError {
-    /// 不是 v1 契约。
-    NotV1,
-    /// 撞 id：两个片段共用一个 id，而 v2 要求全局唯一。
-    DuplicateId(String),
-}
-
-impl core::fmt::Display for MigrateError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NotV1 => f.write_str("不是 schema v1 的契约"),
-            Self::DuplicateId(id) => write!(
-                f,
-                "元素 id {id} 重复：v1 只保证轨内唯一，v2 要求全局唯一，迁移动不了 —— 请先改名"
-            ),
-        }
-    }
-}
-
-impl core::error::Error for MigrateError {}
-
-/// v1 契约 → v2。**只做字段搬运，不改语义。**
-///
-/// 撞 id 时**报错而不是静默改名**：静默改名会让"引用某个元素"的东西（标记、下游工具）
-/// 指向另一个元素，而用户看不到任何提示。
-pub fn migrate_v1_to_v2(project: &Project) -> Result<TimelineV2, MigrateError> {
-    if project.schema != 1 {
-        return Err(MigrateError::NotV1);
-    }
-    let mut seen: BTreeMap<&str, ()> = BTreeMap::new();
-    let mut tracks = Vec::with_capacity(project.tracks.len());
-    for track in &project.tracks {
-        let mut layers = Vec::with_capacity(track.clips.len());
-        for clip in &track.clips {
-            if seen.insert(clip.id.as_str(), ()).is_some() {
-                return Err(MigrateError::DuplicateId(clip.id.clone()));
-            }
-            layers.push(Layer {
-                backdrop_effects: Vec::new(),
-                id: clip.id.clone(),
-                start: clip.track_at,
-                // v1 是 [track_at, track_at + duration)，v2 直接存右端点。
-                end: clip.track_at.saturating_add(clip.duration),
-                transform: TransformV2 {
-                    x: clip.transform.x,
-                    y: clip.transform.y,
-                    scale: clip.transform.scale,
-                    // v1 没有非等比缩放 —— 迁移一律给 1.0。
-                    // ⚠️ 这正是"缺省 1.0 = 老语义（纵向跟随 scale）"要保证的：
-                    // 迁移后纵向倍数 = scale × 1.0 = scale，与 v1 逐字节同义。
-                    // 给 0.0 会让所有老工程的画面纵向塌成一条线。
-                    scale_y: 1.0,
-                    rotation: clip.transform.rotation_deg,
-                },
-                opacity: clip.opacity,
-                blend: BlendMode::Normal,
-                corner_radius: 0.0,
-                clip: None,
-                mask: None,
-                shadow: None,
-                enabled: true,
-                gain: 1.0,
-                recorded: Recorded::default(),
-                // v1 的 source 是个裸字符串；它本来就是"资产 id"，这里如实搬过来。
-                source: Some(SourceRef {
-                    asset_id: clip.source.clone(),
-                    source_in: clip.source_in,
-                    // v1 没有速率这个概念。**迁移必须给 1.0**（原速）——
-                    // 这是"迁移不改观感"那一条：v1 工程迁上来，画面必须逐字节一样。
-                    source_rate: 1.0,
-                }),
-                // v1 没有循环这个概念，迁移后就是**不循环**。
-                loop_source: false,
-                effects: clip.effects.clone(),
-                // v4 起 TransitionSpec 含 String，不再是 Copy —— 必须 clone。
-                transition_in: clip.transition_in.clone(),
-                keyframes: clip.keyframes.clone(),
-            });
-        }
-        tracks.push(TrackV2 {
-            id: track.id.clone(),
-            kind: track.kind,
-            layers,
-            // v1 没有字幕/弹幕的概念，如实留空。
-            subtitle: None,
-            danmaku: None,
-            gain: 1.0,
-        });
-    }
-    Ok(TimelineV2 {
-        // **产出 v2，不是当前版本。** 迁移梯子一级一级走，
-        // 否则这个函数的名字与它实际产出的东西会对不上。
-        schema: LAYER_SCHEMA_VERSION_V2,
-        timebase: project.timebase,
-        markers: Vec::new(),
-        tracks,
-    })
-}
-
 /// v2 → v3。**字段一个都不动，只把版本号推上去。**
 ///
 /// # 为什么单为"单位"升一个版本
@@ -1983,38 +1881,7 @@ impl AssetTimebases {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{Clip, Track, Transform, transition_kind};
-
-    fn v1_project() -> Project {
-        Project {
-            schema: 1,
-            timebase: TimebaseDto {
-                num: 30000,
-                den: 1001,
-            },
-            tracks: vec![Track {
-                id: "v1".to_string(),
-                kind: TrackKind::Video,
-                clips: vec![Clip {
-                    id: "c1".to_string(),
-                    source: "a.mp4".to_string(),
-                    source_in: 10,
-                    track_at: 30,
-                    duration: 20,
-                    transform: Transform {
-                        x: 5.0,
-                        y: -2.0,
-                        scale: 1.5,
-                        rotation_deg: 90.0,
-                    },
-                    opacity: 0.5,
-                    effects: Vec::new(),
-                    keyframes: Vec::new(),
-                    transition_in: None,
-                }],
-            }],
-        }
-    }
+    use crate::schema::transition_kind;
 
     fn base_layer(id: &str, start: Frame, end: Frame) -> Layer {
         Layer {
@@ -2323,11 +2190,22 @@ mod tests {
 
     #[test]
     fn 迁移梯子的末端是当前版本() {
-        // 梯子现在是三级：v1 -> v2 -> v3 -> v4。
+        // 梯子现在是两级：v2 -> v3 -> v4（v1 → v2 的迁移已随 v1 schema 删除）。
         // **每一级都要验** —— 否则中间某级被跳过时这条测试照样绿，
         // 而"跳过中间那一级"正是迁移梯子最容易出的错。
-        let v2 = migrate_v1_to_v2(&v1_project()).expect("v1 应当能迁移");
-        assert_eq!(v2.schema, LAYER_SCHEMA_VERSION_V2);
+        let v2 = TimelineV2 {
+            schema: LAYER_SCHEMA_VERSION_V2,
+            timebase: tb(30000, 1001),
+            markers: Vec::new(),
+            tracks: vec![TrackV2 {
+                id: "v".to_string(),
+                kind: TrackKind::Video,
+                layers: vec![base_layer("c1", 30, 50)],
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
+            }],
+        };
 
         let v3 = migrate_v2_to_v3(&v2);
         assert_eq!(v3.schema, LAYER_SCHEMA_VERSION_V3, "第二级应当落在 v3");
@@ -2347,7 +2225,19 @@ mod tests {
         // v4 把 transition_in.kind 从 enum 改成 String。
         // 序列化出来的**必须还是同一个串** —— 否则旧文件读进来会变成另一个转场，
         // 而那正是"静默改语义"，是本仓库最不能接受的一类变化。
-        let mut timeline = migrate_v2_to_v3(&migrate_v1_to_v2(&v1_project()).expect("迁移"));
+        let mut timeline = migrate_v2_to_v3(&TimelineV2 {
+            schema: LAYER_SCHEMA_VERSION_V2,
+            timebase: tb(30000, 1001),
+            markers: Vec::new(),
+            tracks: vec![TrackV2 {
+                id: "v".to_string(),
+                kind: TrackKind::Video,
+                layers: vec![base_layer("c1", 0, 10)],
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
+            }],
+        });
         timeline.tracks[0].layers[0].transition_in = Some(TransitionSpec {
             kind: transition_kind::CROSS_DISSOLVE.to_string(),
             duration: 4,
@@ -2453,63 +2343,6 @@ mod tests {
         assert_eq!(table.get("a.mp4").map(|t| t.num), Some(60));
         // 没登记 = 走恒等换算。**不许猜一个帧率。**
         assert!(table.get("b.mp4").is_none());
-    }
-
-    #[test]
-    fn 迁移把字段逐个搬对() {
-        let migrated = migrate_v1_to_v2(&v1_project()).expect("v1 应当能迁移");
-        // **一级一级走**：这个函数产出 v2，再往上那一级由 migrate_v2_to_v3 做。
-        assert_eq!(migrated.schema, LAYER_SCHEMA_VERSION_V2);
-        assert_eq!(migrated.timebase.num, 30000);
-        let layer = &migrated.tracks[0].layers[0];
-        assert_eq!(layer.id, "c1");
-        assert_eq!(layer.start, 30);
-        assert_eq!(layer.end, 50);
-        assert_eq!(layer.duration(), 20);
-        assert_eq!(layer.opacity, 0.5);
-        assert_eq!(layer.transform.rotation, 90.0);
-        assert!(layer.enabled, "v1 没有这个概念，迁移后应当默认开着");
-        assert_eq!(layer.blend, BlendMode::Normal, "v1 只有 normal");
-    }
-
-    #[test]
-    fn 迁移把裸字符串_source_变成资产引用() {
-        let migrated = migrate_v1_to_v2(&v1_project()).unwrap();
-        let source = migrated.tracks[0].layers[0]
-            .source
-            .clone()
-            .expect("应当有 source");
-        assert_eq!(source.asset_id, "a.mp4");
-        assert_eq!(source.source_in, 10);
-    }
-
-    #[test]
-    fn 迁移不改渲染语义_左闭右开() {
-        let migrated = migrate_v1_to_v2(&v1_project()).unwrap();
-        let layer = &migrated.tracks[0].layers[0];
-        assert!(!layer.covers(29), "起点之前不覆盖");
-        assert!(layer.covers(30), "左端闭");
-        assert!(layer.covers(49), "右端前一帧仍覆盖");
-        assert!(!layer.covers(50), "右端开");
-    }
-
-    #[test]
-    fn 迁移撞_id_要报错并指出是哪个() {
-        let mut project = v1_project();
-        let mut second = project.tracks[0].clips[0].clone();
-        second.track_at = 100;
-        project.tracks[0].clips.push(second);
-        match migrate_v1_to_v2(&project) {
-            Err(MigrateError::DuplicateId(id)) => assert_eq!(id, "c1"),
-            other => panic!("应当报重复 id，得到 {other:?}"),
-        }
-    }
-
-    #[test]
-    fn 不是_v1_就拒绝迁移() {
-        let mut project = v1_project();
-        project.schema = 7;
-        assert_eq!(migrate_v1_to_v2(&project), Err(MigrateError::NotV1));
     }
 
     #[test]
@@ -2646,17 +2479,6 @@ mod tests {
             "serde 缺省函数 one() 要同值"
         );
     }
-
-    /// v1 → v2 迁移一律给 1.0：迁移后纵向倍数 = `scale × 1.0` = `scale`，
-    /// 与 v1 逐字节同义（v1 本来就没有非等比缩放）。
-    #[test]
-    fn v1_迁移过来的_scale_y_是_1_0() {
-        let v2 = migrate_v1_to_v2(&v1_project()).expect("v1 要能迁移到 v2");
-        let transform = &v2.tracks[0].layers[0].transform;
-        assert_eq!(transform.scale_y, 1.0, "v1 迁移不给 0.0 / 别的值");
-        assert_eq!(transform.scale, 1.5, "v1 的 scale 原样搬过来");
-        assert_eq!(transform.rotation, 90.0, "v1 的 rotation_deg 搬到 rotation");
-    }
 }
 
 /// v2 契约的校验。
@@ -2666,7 +2488,12 @@ mod tests {
 ///
 /// 刻意**不**在这里检查资产引用：那要工程文件壳才知道（assets 表在壳里），
 /// 属于另一层的职责。这里只认时间线自己的事。
-pub fn validate_timeline_v2(timeline: &TimelineV2, effects: &[EffectSpec]) -> Vec<Issue> {
+pub fn validate_timeline_v2(timeline: &TimelineV2) -> Vec<Issue> {
+    validate_timeline_v2_with(timeline, dhampir_effects::REGISTRY)
+}
+
+/// 同 [`validate_timeline_v2`]，但用调用方给的登记表（测试 / 自定义注册表用）。
+pub fn validate_timeline_v2_with(timeline: &TimelineV2, effects: &[EffectSpec]) -> Vec<Issue> {
     let mut issues = Vec::new();
 
     if timeline.schema != LAYER_SCHEMA_VERSION {
@@ -2814,15 +2641,31 @@ pub fn validate_timeline_v2(timeline: &TimelineV2, effects: &[EffectSpec]) -> Ve
                         )),
                         Some(spec) => {
                             for (name, value) in &effect.params {
-                                if let Some((_, min, max)) =
-                                    spec.params.iter().find(|(param, _, _)| param == name)
-                                {
-                                    if !value.is_finite() || value < min || value > max {
+                                if let Some(param) = spec.param_spec(name) {
+                                    let below = param.min.is_some_and(|min| *value < min);
+                                    let above = param.max.is_some_and(|max| *value > max);
+                                    if !value.is_finite() || below || above {
+                                        let range = match (param.min, param.max) {
+                                            (Some(min), Some(max)) => format!("{min}..={max}"),
+                                            (Some(min), None) => format!(">= {min}"),
+                                            (None, Some(max)) => format!("<= {max}"),
+                                            (None, None) => "任意有限数".to_string(),
+                                        };
                                         issues.push(Issue::new(
                                             "effect_param_out_of_range",
                                             &format!("{effect_path}.params.{name}"),
+                                            format!("参数 {name} 必须在 {range}，得到 {value}"),
+                                        ));
+                                    } else if param.ty == crate::schema::ParamType::Int
+                                        && value.fract() != 0.0
+                                    {
+                                        // 范围合法但类型不合法：`seed=1.5` 会让
+                                        // `ParamType::Int` 的声明变成摆设。
+                                        issues.push(Issue::new(
+                                            "effect_param_not_integer",
+                                            &format!("{effect_path}.params.{name}"),
                                             format!(
-                                                "参数 {name} 必须在 {min}..={max}，得到 {value}"
+                                                "参数 {name} 是整数（ParamType::Int），得到 {value}"
                                             ),
                                         ));
                                     }
@@ -3001,6 +2844,8 @@ mod v2_tests {
     fn spec_for(kind: &'static str, pipeline: EffectPipeline) -> EffectSpec {
         EffectSpec {
             kind,
+            title: "测试",
+            menu_group: "测试",
             params: &[],
             space: crate::schema::EffectSpace::Document,
             pipeline,
@@ -3091,7 +2936,7 @@ mod v2_tests {
             "v",
             vec![with_effect(named_layer("a", 0, 100, Some("clip")), "shake")],
         )]);
-        let issues = validate_timeline_v2(&bad, &specs);
+        let issues = validate_timeline_v2_with(&bad, &specs);
         assert_eq!(
             codes(&issues),
             vec!["effect_would_be_ignored"],
@@ -3107,7 +2952,7 @@ mod v2_tests {
             )],
         )]);
         assert!(
-            validate_timeline_v2(&ok_blur, &specs).is_empty(),
+            validate_timeline_v2_with(&ok_blur, &specs).is_empty(),
             "gaussian_blur 挂在实拍片段上是**合法**的（它跑在源纹理上）"
         );
 
@@ -3117,7 +2962,7 @@ mod v2_tests {
             vec![with_effect(named_layer("a", 0, 100, None), "shake")],
         )]);
         assert!(
-            validate_timeline_v2(&ok_adjust, &specs).is_empty(),
+            validate_timeline_v2_with(&ok_adjust, &specs).is_empty(),
             "调整图层上的 Warp 特效是合法的"
         );
     }
@@ -3125,18 +2970,18 @@ mod v2_tests {
     #[test]
     fn 空区间与非负检查() {
         let issues =
-            validate_timeline_v2(&timeline(vec![track("v", vec![layer("a", 10, 10)])]), &[]);
+            validate_timeline_v2_with(&timeline(vec![track("v", vec![layer("a", 10, 10)])]), &[]);
         assert_eq!(codes(&issues), vec!["end_not_after_start"]);
 
         let issues =
-            validate_timeline_v2(&timeline(vec![track("v", vec![layer("a", -5, 10)])]), &[]);
+            validate_timeline_v2_with(&timeline(vec![track("v", vec![layer("a", -5, 10)])]), &[]);
         assert!(codes(&issues).contains(&"negative_frame"));
     }
 
     #[test]
     fn id_必须全局唯一_跨轨也要抓() {
         // v1 只保证轨内唯一；v2 提到全局。这条是迁移时最容易被忽略的约束。
-        let issues = validate_timeline_v2(
+        let issues = validate_timeline_v2_with(
             &timeline(vec![
                 track("v1", vec![layer("same", 0, 10)]),
                 track("v2", vec![layer("same", 0, 10)]),
@@ -3149,7 +2994,7 @@ mod v2_tests {
 
     #[test]
     fn 同轨重叠被抓而紧邻不抓() {
-        let ok = validate_timeline_v2(
+        let ok = validate_timeline_v2_with(
             &timeline(vec![track(
                 "v",
                 vec![layer("a", 0, 10), layer("b", 10, 20)],
@@ -3158,11 +3003,43 @@ mod v2_tests {
         );
         assert!(ok.is_empty(), "紧邻（左闭右开）不该算重叠：{ok:?}");
 
-        let bad = validate_timeline_v2(
+        let bad = validate_timeline_v2_with(
             &timeline(vec![track("v", vec![layer("a", 0, 10), layer("b", 9, 20)])]),
             &[],
         );
         assert_eq!(codes(&bad), vec!["layer_overlap"]);
+    }
+
+    #[test]
+    fn 整数参数给小数要被校验层拒绝() {
+        let mut bad = layer("a", 0, 10);
+        bad.effects = vec![Effect {
+            kind: "noise".to_string(),
+            params: std::collections::BTreeMap::from([
+                ("amount".to_string(), 0.35),
+                ("seed".to_string(), 1.5),
+            ]),
+            ..Default::default()
+        }];
+        let issues = validate_timeline_v2(&timeline(vec![track("v", vec![bad])]));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.code == "effect_param_not_integer"),
+            "{issues:?}"
+        );
+
+        // 整数值照样过 —— 否则上面那条可能只是"所有值都拒"。
+        let mut good = layer("a", 0, 10);
+        good.effects = vec![Effect {
+            kind: "noise".to_string(),
+            params: std::collections::BTreeMap::from([
+                ("amount".to_string(), 0.35),
+                ("seed".to_string(), 3.0),
+            ]),
+            ..Default::default()
+        }];
+        assert!(validate_timeline_v2(&timeline(vec![track("v", vec![good])])).is_empty());
     }
 
     #[test]
@@ -3174,7 +3051,7 @@ mod v2_tests {
             l.blend = mode;
             let timeline = timeline(vec![track("v", vec![l])]);
             assert!(
-                validate_timeline_v2(&timeline, &[]).is_empty(),
+                validate_timeline_v2(&timeline).is_empty(),
                 "{mode:?} 契约应当接受"
             );
             assert!(
@@ -3295,13 +3172,26 @@ mod v2_tests {
         // 校验器按**参数**收登记表（它不自己去 core 取）—— 这里给一张最小的。
         let specs = [crate::schema::EffectSpec {
             kind: "gaussian_blur",
-            params: &[("radius", 0.0, 16.0)],
+            title: "高斯模糊",
+            menu_group: "模糊",
+            params: &[crate::schema::ParamSpec {
+                id: "radius",
+                label: "模糊半径",
+                ty: crate::schema::ParamType::Float,
+                min: Some(0.0),
+                max: Some(16.0),
+                default: 0.0,
+                step: 0.5,
+                group: "模糊",
+                animatable: true,
+                unit: Some("px"),
+            }],
             space: crate::schema::EffectSpace::Source,
             pipeline: crate::schema::EffectPipeline::SeparableBlur,
             window_default: None,
             slots: &[],
         }];
-        let issues = validate_timeline_v2(&backdrop, &specs);
+        let issues = validate_timeline_v2_with(&backdrop, &specs);
         assert!(issues.is_empty(), "契约应当接受它，得到 {issues:?}");
         let written = serde_json::to_string(&backdrop).expect("能写出");
         assert!(
@@ -3323,7 +3213,7 @@ mod v2_tests {
             params: std::collections::BTreeMap::from([("radius".to_string(), 9999.0_f32)]),
             ..Default::default()
         }];
-        let issues = validate_timeline_v2(&timeline(vec![track("v", vec![bad])]), &specs);
+        let issues = validate_timeline_v2_with(&timeline(vec![track("v", vec![bad])]), &specs);
         assert!(
             issues
                 .iter()
@@ -3347,7 +3237,7 @@ mod v2_tests {
         });
         let dropped = timeline(vec![track("v", vec![l])]);
         assert!(
-            validate_timeline_v2(&dropped, &[]).is_empty(),
+            validate_timeline_v2_with(&dropped, &[]).is_empty(),
             "契约应当接受它"
         );
         let written = serde_json::to_string(&dropped).expect("能写出");
@@ -3374,7 +3264,7 @@ mod v2_tests {
         });
         let masked = timeline(vec![track("v", vec![l])]);
         assert!(
-            validate_timeline_v2(&masked, &[]).is_empty(),
+            validate_timeline_v2_with(&masked, &[]).is_empty(),
             "契约应当接受它"
         );
         let written = serde_json::to_string(&masked).expect("能写出");
@@ -3406,7 +3296,7 @@ mod v2_tests {
         });
         let shaped = timeline(vec![track("v", vec![l])]);
         assert!(
-            validate_timeline_v2(&shaped, &[]).is_empty(),
+            validate_timeline_v2_with(&shaped, &[]).is_empty(),
             "契约应当接受它"
         );
         let written = serde_json::to_string(&shaped).expect("能写出");
@@ -3442,7 +3332,7 @@ mod v2_tests {
         l.corner_radius = 24.0;
         let rounded = timeline(vec![track("v", vec![l])]);
         assert!(
-            validate_timeline_v2(&rounded, &[]).is_empty(),
+            validate_timeline_v2_with(&rounded, &[]).is_empty(),
             "契约应当接受它"
         );
         let written = serde_json::to_string(&rounded).expect("能写出");
@@ -3457,7 +3347,7 @@ mod v2_tests {
         let mut tl = timeline(vec![]);
         tl.schema = 99;
         tl.tracks.push(track("v", vec![layer("a", 10, 10)]));
-        let issues = validate_timeline_v2(&tl, &[]);
+        let issues = validate_timeline_v2_with(&tl, &[]);
         assert_eq!(
             codes(&issues),
             vec!["unsupported_schema"],

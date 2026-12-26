@@ -354,7 +354,7 @@ let overlay_color = mix(color_a, color_b, clamp(grad_t, 0.0, 1.0));    // ⇒ �
 | 改文档（未采用） | 把 `OVERLAY` 的文档改成"纯色取 `r2/g2/b2`（`r2` 缺省 = `r`）" | 零行为变更，但契约从此多一条"看第二组颜色"的怪规矩 |
 
 **定案（2026-10-01）**：走"改实现"。**判据是证据，不是偏好** ——
-读下游转译器 `F:\para\Code\下游\tools\polish-to-dhampir.mjs` 的 `solidEffect`（约 1990 行）：
+读下游转译器 `F:\Sinsa\Code\下游\tools\polish-to-dhampir.mjs` 的 `solidEffect`（约 1990 行）：
 
 ```js
 r: col.r, g: col.g, b: col.b,

@@ -340,8 +340,8 @@ mod tests {
         // 用户填度、着色器收弧度。转换必须在**一处**发生。
         // 两边各转一遍的话，90 度会变成 90 弧度再转一次 —— 结果是随机的方向。
         let spec = crate::effects::spec_of("hue").expect("登记了 hue");
-        let (name, min, max) = spec.params[0];
-        assert_eq!(name, "degrees", "参数名必须说明单位是度");
-        assert_eq!((min, max), (-180.0, 180.0));
+        let degrees = &spec.params[0];
+        assert_eq!(degrees.id, "degrees", "参数名必须说明单位是度");
+        assert_eq!((degrees.min, degrees.max), (Some(-180.0), Some(180.0)));
     }
 }

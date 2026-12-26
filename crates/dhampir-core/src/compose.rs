@@ -2,34 +2,32 @@
 //!
 //! # 为什么这一步是底座
 //!
-//! 浏览器与 worker 都调这里：同一份 Project、同一个帧号，得到**同一份图层清单**。
+//! 浏览器与 worker 都调这里：同一份时间线、同一个帧号，得到**同一份图层清单**。
 //! 所以它必须是**纯函数**——不看墙钟、不碰 GPU、不做 I/O。只要这一步纯，
 //! "两端一致"就不再依赖两边各自的理解，而只依赖之后那一段渲染。
 //!
-//! # v1 的语义（写清楚，免得两端各猜一套）
+//! # 语义（写清楚，免得两端各猜一套）
 //!
 //! - **轨道顺序**：tracks[0] 在最下面，后画的盖在前面上；
-//! - **只合成视频轨**。音频 v1 不进渲染图（音频是另一条路，见 plan 的 M4 说明）；
-//! - **关键帧驱动不透明度**。v1 只有一个可动画的标量，就是它——
-//!   动画化特效参数留到 v2（那时 Keyframe 要加一个"作用于谁"的字段）；
-//! - **转场**：cross_dissolve 占后一个片段开头的 duration 帧，在这几帧里
-//!   把自己淡入、把**前一个片段的末帧冻住**淡出。
+//! - **只合成视频轨**。音频轨不进渲染图（音频是另一条路，见 plan 的 M4 说明）；
+//! - **关键帧**可以驱动元素自身的 opacity / x / y / scale / rotation，
+//!   以及 `effect.<下标>.<参数名>`；
+//! - **转场**：cross_dissolve 占后一个元素开头的 duration 帧，在这几帧里
+//!   把自己淡入、把**前一个元素的末帧冻住**淡出。
 //!
 //! # 关于「冻帧」这个选择
 //!
 //! 教科书式的交叉溶解要求两个片段**重叠**：淡出那一头需要超出自己时长的素材。
-//! 而契约里片段不许重叠（那条不变量很有价值，不想为转场开特例），schema 也不知道
-//! 素材总长（那是宿主的事）。所以 v1 唯一**定义明确**的做法就是：把前一片段的末帧冻住。
-//! 这是个取舍，不是疏漏——要做真正的重叠溶解，得让契约知道素材长度或允许重叠，
-//! 那是 v2 的事。冻帧至少是**两端都能一模一样算出来**的。
+//! 而契约里元素不许重叠（那条不变量很有价值，不想为转场开特例），schema 也不知道
+//! 素材总长（那是宿主的事）。所以唯一**定义明确**的做法就是：把前一个元素的末帧冻住。
+//! 这是个取舍，不是疏漏——要做真正的重叠溶解，得让契约知道素材长度或允许重叠。
+//! 冻帧至少是**两端都能一模一样算出来**的。
 
 use dhampir_timeline::layer::{
     AssetTimebases, BlendMode, Layer as LayerV2, TimelineV2, source_frame_at_delays_rate,
     source_frame_looped_rate,
 };
-use dhampir_timeline::schema::{
-    Clip, Effect, Frame, Project, TimebaseDto, TrackKind, Transform, TransitionSpec,
-};
+use dhampir_timeline::schema::{Effect, Frame, TimebaseDto, TrackKind, Transform, TransitionSpec};
 
 /// 一个要画的图层。
 #[derive(Debug, Clone, PartialEq)]
@@ -82,21 +80,6 @@ impl Composite {
     }
 }
 
-/// 某一帧上这条轨里活着的片段。轨道内不许重叠，所以至多一个。
-fn active_clip(track: &dhampir_timeline::schema::Track, frame: Frame) -> Option<&Clip> {
-    track
-        .clips
-        .iter()
-        .find(|clip| frame >= clip.track_at && frame < clip.track_at.saturating_add(clip.duration))
-}
-
-/// 紧挨在这个片段前面的那个片段（结束时正好接上）。
-fn previous_clip<'a>(track: &'a dhampir_timeline::schema::Track, clip: &Clip) -> Option<&'a Clip> {
-    track.clips.iter().find(|other| {
-        other.id != clip.id && other.track_at.saturating_add(other.duration) == clip.track_at
-    })
-}
-
 /// 关键帧求值。**逻辑只有一份，在 `dhampir_timeline::curve` 里** —— 这里只是转发。
 ///
 /// 为什么住那边：`Keyframe` / `Easing` 都是 timeline 的形状，而依赖方向只能是
@@ -111,12 +94,7 @@ pub use crate::timeline::curve::opacity_from;
 /// 求值住在 timeline（那件事由 `curve.rs` 的模块头解释）。
 pub use crate::timeline::curve::channel_from;
 
-/// 关键帧求值（v1 的入口）。**逻辑只有一份**，在 `opacity_from` 里。
-pub fn opacity_at(clip: &Clip, local_frame: Frame) -> f32 {
-    opacity_from(clip.opacity, &clip.keyframes, local_frame)
-}
-
-/// 转场权重（**与 v1 共用**）。后一个片段在它开头的 duration 帧里，从 0 涨到 1。
+/// 转场权重。后一个片段在它开头的 duration 帧里，从 0 涨到 1。
 /// 第 0 帧是完全的前一个片段（权重 0），第 duration 帧起就完全是自己了。
 pub fn transition_weight_from(transition_in: Option<&TransitionSpec>, local_frame: Frame) -> f32 {
     match transition_in {
@@ -127,77 +105,10 @@ pub fn transition_weight_from(transition_in: Option<&TransitionSpec>, local_fram
     }
 }
 
-/// 转场权重（v1 的入口）。
-pub fn transition_weight(clip: &Clip, local_frame: Frame) -> f32 {
-    transition_weight_from(clip.transition_in.as_ref(), local_frame)
-}
-
-/// 摊开某一帧。
-pub fn evaluate(project: &Project, frame: Frame) -> Composite {
-    let mut layers = Vec::new();
-
-    for track in &project.tracks {
-        // v1 只合成视频轨。
-        if track.kind != TrackKind::Video {
-            continue;
-        }
-        let Some(clip) = active_clip(track, frame) else {
-            continue;
-        };
-        let local = frame - clip.track_at;
-        let weight = transition_weight(clip, local);
-
-        // 转场还没走完：把前一个片段**冻在末帧**垫在下面，权重递减。
-        if weight < 1.0 {
-            if let Some(previous) = previous_clip(track, clip) {
-                let last_local = previous.duration - 1;
-                layers.push(Layer {
-                    backdrop_effects: Vec::new(),
-                    clip_id: previous.id.clone(),
-                    source: previous.source.clone(),
-                    source_frame: previous.source_in + last_local.max(0),
-                    opacity: opacity_at(previous, last_local) * (1.0 - weight),
-                    transform: previous.transform,
-                    effects: previous.effects.clone(),
-                    frozen_for_transition: true,
-                    // v1 的契约里没有这两个概念，所以是恒定的默认值。
-                    blend: BlendMode::Normal,
-                    corner_radius: 0.0,
-                    clip: None,
-                    mask: None,
-                    shadow: None,
-                    is_adjustment: false,
-                });
-            }
-        }
-
-        layers.push(Layer {
-            backdrop_effects: Vec::new(),
-            clip_id: clip.id.clone(),
-            source: clip.source.clone(),
-            source_frame: clip.source_in + local,
-            opacity: opacity_at(clip, local) * weight,
-            transform: clip.transform,
-            effects: clip.effects.clone(),
-            frozen_for_transition: false,
-            // v1 的契约里没有这两个概念，所以是恒定的默认值。
-            blend: BlendMode::Normal,
-            corner_radius: 0.0,
-            clip: None,
-            mask: None,
-            shadow: None,
-            is_adjustment: false,
-        });
-    }
-
-    Composite { frame, layers }
-}
-
 /// 在**元素模型 v2** 上求值。
 ///
-/// 与 v1 那条路只有一处**结构性**差别：v1 是「轨上唯一一条当前片段」，
-/// v2 是每层**自带 start/end**。其余（关键帧不透明度、转场冻帧）
-/// **共用同一份实现** —— 复制一遍就会漂，而「两端一致」正是这个项目最贵的东西。
+/// 每层**自带 start/end**；关键帧不透明度与转场冻帧共用同一份实现 ——
+/// 复制一遍就会漂，而「两端一致」正是这个项目最贵的东西。
 ///
 /// 调整图层在这里**只被标记、不被处理**：渲染器按清单顺序扫，遇到它才切段。
 /// 求值时要用的"外部事实"：时间线的时间基 + 资产时间基表。
@@ -294,7 +205,7 @@ pub fn evaluate_v2_with_assets(
         let local = frame - layer.start;
         let weight = transition_weight_from(layer.transition_in.as_ref(), local);
 
-        // 转场还没走完：把前一层**冻在末帧**垫在下面，权重递减（与 v1 同一套语义）。
+        // 转场还没走完：把前一层**冻在末帧**垫在下面，权重递减。
         if weight < 1.0 {
             if let Some(previous) = index.checked_sub(1).and_then(|i| track.layers.get(i)) {
                 if previous.enabled {
@@ -414,33 +325,6 @@ fn resolve_effects(element: &LayerV2, local_frame: Frame, duration: Frame) -> Ve
 }
 
 /// 第一条有内容的帧。
-pub fn first_frame(project: &Project) -> Option<Frame> {
-    project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Video)
-        .flat_map(|track| track.clips.iter())
-        .map(|clip| clip.track_at)
-        .min()
-}
-
-/// 最后一条有内容的帧之后的**下一位**（也就是时间线长度，单位帧）。
-/// 返回"下一位"而不是最后一帧，是因为帧区间一律左闭右开，少一次 ±1 的机会。
-pub fn end_frame(project: &Project) -> Option<Frame> {
-    project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Video)
-        .flat_map(|track| track.clips.iter())
-        .map(|clip| clip.track_at.saturating_add(clip.duration))
-        .max()
-}
-
-/// v2 的第一条有内容的帧。
-///
-/// **与 v1 那份分开写而不是共用一个**：v1 的轨道是 clips（轨内唯一一条活着的），
-/// v2 是 layers（每层自带 start/end）。共用一个就得先降级到某一种形态，
-/// 而那正是"两份真相"的开头。两份实体都只有四行，重复的代价比降级小。
 pub fn first_frame_v2(timeline: &TimelineV2) -> Option<Frame> {
     timeline
         .tracks
@@ -452,7 +336,7 @@ pub fn first_frame_v2(timeline: &TimelineV2) -> Option<Frame> {
         .min()
 }
 
-/// v2 的时间线长度（下一位）。空时间线或只有音轨时返回 None。
+/// 时间线长度（下一位）。空时间线或只有音轨时返回 None。
 pub fn end_frame_v2(timeline: &TimelineV2) -> Option<Frame> {
     timeline
         .tracks
@@ -468,8 +352,7 @@ pub fn end_frame_v2(timeline: &TimelineV2) -> Option<Frame> {
 mod tests {
     use super::*;
     use dhampir_timeline::schema::{
-        Easing, Keyframe, Project, SCHEMA_VERSION, TimebaseDto, Track, TrackKind, TransitionSpec,
-        transition_kind,
+        Easing, Keyframe, TimebaseDto, TrackKind, TransitionSpec, transition_kind,
     };
 
     /// 缺省 target 的简写：讲不透明度曲线的用例别让 target 喧宾夺主。
@@ -529,19 +412,19 @@ mod tests {
         }
     }
 
-    fn clip(id: &str, track_at: Frame, duration: Frame) -> Clip {
-        Clip {
-            id: id.to_string(),
-            source: format!("{id}.mp4"),
-            source_in: 100,
-            track_at,
-            duration,
-            transform: Transform::default(),
-            opacity: 1.0,
-            effects: Vec::new(),
-            keyframes: Vec::new(),
-            transition_in: None,
-        }
+    /// 带 source_in = 100 的 v2 元素（旧 v1 `clip()` 在测试里就是这个形状）。
+    fn clip_layer(id: &str, start: Frame, end: Frame) -> dhampir_timeline::layer::Layer {
+        use dhampir_timeline::layer::SourceRef;
+        element(
+            id,
+            start,
+            end,
+            Some(SourceRef {
+                asset_id: format!("{id}.mp4"),
+                source_in: 100,
+                source_rate: 1.0,
+            }),
+        )
     }
 
     #[test]
@@ -726,18 +609,24 @@ mod tests {
         assert_eq!(composite.layers[0].source_frame, 15, "5 + 10，恒等换算");
     }
 
-    fn video(clips: Vec<Clip>) -> Track {
-        Track {
+    fn video(layers: Vec<dhampir_timeline::layer::Layer>) -> dhampir_timeline::layer::TrackV2 {
+        use dhampir_timeline::layer::TrackV2;
+        TrackV2 {
             id: "v".to_string(),
             kind: TrackKind::Video,
-            clips,
+            layers,
+            subtitle: None,
+            danmaku: None,
+            gain: 1.0,
         }
     }
 
-    fn project(tracks: Vec<Track>) -> Project {
-        Project {
-            schema: SCHEMA_VERSION,
+    fn project(tracks: Vec<dhampir_timeline::layer::TrackV2>) -> TimelineV2 {
+        use dhampir_timeline::layer::LAYER_SCHEMA_VERSION;
+        TimelineV2 {
+            schema: LAYER_SCHEMA_VERSION,
             timebase: TimebaseDto { num: 60, den: 1 },
+            markers: Vec::new(),
             tracks,
         }
     }
@@ -745,45 +634,48 @@ mod tests {
     #[test]
     fn 空工程没有图层() {
         let empty = project(Vec::new());
-        assert!(evaluate(&empty, 0).is_empty());
-        assert_eq!(first_frame(&empty), None);
-        assert_eq!(end_frame(&empty), None);
+        assert!(evaluate_v2(&empty, 0).is_empty());
+        assert_eq!(first_frame_v2(&empty), None);
+        assert_eq!(end_frame_v2(&empty), None);
     }
 
     #[test]
     fn 帧号映射与左右边界() {
-        let p = project(vec![video(vec![clip("a", 10, 5)])]);
-        assert!(evaluate(&p, 9).is_empty(), "起点之前不该有内容");
-        assert_eq!(evaluate(&p, 10).layers[0].source_frame, 100);
-        assert_eq!(evaluate(&p, 14).layers[0].source_frame, 104);
-        assert!(evaluate(&p, 15).is_empty(), "右边界不含");
-        assert_eq!(first_frame(&p), Some(10));
-        assert_eq!(end_frame(&p), Some(15), "end_frame 是「下一位」");
+        let p = project(vec![video(vec![clip_layer("a", 10, 15)])]);
+        assert!(evaluate_v2(&p, 9).is_empty(), "起点之前不该有内容");
+        assert_eq!(evaluate_v2(&p, 10).layers[0].source_frame, 100);
+        assert_eq!(evaluate_v2(&p, 14).layers[0].source_frame, 104);
+        assert!(evaluate_v2(&p, 15).is_empty(), "右边界不含");
+        assert_eq!(first_frame_v2(&p), Some(10));
+        assert_eq!(end_frame_v2(&p), Some(15), "end_frame 是「下一位」");
     }
 
     #[test]
     fn 音频轨不参与合成() {
+        use dhampir_timeline::layer::TrackV2;
         let p = project(vec![
-            video(vec![clip("a", 0, 10)]),
-            Track {
+            video(vec![clip_layer("a", 0, 10)]),
+            TrackV2 {
                 id: "a1".to_string(),
                 kind: TrackKind::Audio,
-                clips: vec![clip("audio", 0, 10)],
+                layers: vec![clip_layer("audio", 0, 10)],
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
             },
         ]);
-        let composite = evaluate(&p, 3);
-        assert_eq!(composite.layers.len(), 1, "v1 只合成视频轨");
+        let composite = evaluate_v2(&p, 3);
+        assert_eq!(composite.layers.len(), 1, "只合成视频轨");
         assert_eq!(composite.layers[0].clip_id, "a");
-        assert_eq!(end_frame(&p), Some(10), "但时间线长度要算上音频轨");
     }
 
     #[test]
     fn 多轨从下往上() {
         let p = project(vec![
-            video(vec![clip("bottom", 0, 10)]),
-            video(vec![clip("top", 0, 10)]),
+            video(vec![clip_layer("bottom", 0, 10)]),
+            video(vec![clip_layer("top", 0, 10)]),
         ]);
-        let composite = evaluate(&p, 0);
+        let composite = evaluate_v2(&p, 0);
         assert_eq!(composite.layers.len(), 2);
         assert_eq!(composite.layers[0].clip_id, "bottom", "tracks[0] 在最下面");
         assert_eq!(composite.layers[1].clip_id, "top");
@@ -791,7 +683,7 @@ mod tests {
 
     #[test]
     fn 关键帧线性插值与端点() {
-        let mut c = clip("a", 0, 11);
+        let mut c = clip_layer("a", 0, 11);
         c.opacity = 0.25;
         c.keyframes = vec![
             Keyframe {
@@ -807,16 +699,20 @@ mod tests {
                 easing: Easing::Linear,
             },
         ];
-        assert_eq!(opacity_at(&c, 0), 0.0);
-        assert_eq!(opacity_at(&c, 10), 1.0);
-        assert!((opacity_at(&c, 5) - 0.5).abs() < 1e-6);
-        assert_eq!(opacity_at(&c, -5), 0.0, "范围外取端点，不外推");
-        assert_eq!(opacity_at(&c, 999), 1.0);
+        let p = project(vec![video(vec![c])]);
+        let opacity = |frame: Frame| evaluate_v2(&p, frame).layers[0].opacity;
+        assert_eq!(opacity(0), 0.0);
+        assert_eq!(opacity(10), 1.0);
+        assert!((opacity(5) - 0.5).abs() < 1e-6);
+        // 范围外取端点：evaluate_v2 对范围外的帧没有层，所以直接问同一条曲线。
+        let keys = &p.tracks[0].layers[0].keyframes;
+        assert_eq!(opacity_from(0.25, keys, -5), 0.0, "范围外取端点，不外推");
+        assert_eq!(opacity_from(0.25, keys, 999), 1.0);
     }
 
     #[test]
     fn 关键帧不需要有序() {
-        let mut c = clip("a", 0, 11);
+        let mut c = clip_layer("a", 0, 11);
         c.keyframes = vec![
             Keyframe {
                 frame: 10,
@@ -831,12 +727,13 @@ mod tests {
                 easing: Easing::Linear,
             },
         ];
-        assert!((opacity_at(&c, 5) - 0.5).abs() < 1e-6);
+        let p = project(vec![video(vec![c])]);
+        assert!((evaluate_v2(&p, 5).layers[0].opacity - 0.5).abs() < 1e-6);
     }
 
     #[test]
     fn 缓动在后一个关键帧上生效() {
-        let mut c = clip("a", 0, 11);
+        let mut c = clip_layer("a", 0, 11);
         c.keyframes = vec![
             Keyframe {
                 frame: 0,
@@ -851,12 +748,16 @@ mod tests {
                 easing: Easing::EaseIn,
             },
         ];
-        assert!((opacity_at(&c, 5) - 0.25).abs() < 1e-6, "ease_in 是 t*t");
+        let p = project(vec![video(vec![c])]);
+        assert!(
+            (evaluate_v2(&p, 5).layers[0].opacity - 0.25).abs() < 1e-6,
+            "ease_in 是 t*t"
+        );
     }
 
     #[test]
     fn 同一帧上的两个关键帧不除零() {
-        let mut c = clip("a", 0, 11);
+        let mut c = clip_layer("a", 0, 11);
         c.keyframes = vec![
             Keyframe {
                 frame: 5,
@@ -871,21 +772,22 @@ mod tests {
                 easing: Easing::Linear,
             },
         ];
-        let value = opacity_at(&c, 5);
+        let p = project(vec![video(vec![c])]);
+        let value = evaluate_v2(&p, 5).layers[0].opacity;
         assert!(value.is_finite(), "不能是 NaN/Inf：{value}");
     }
 
     #[test]
     fn 转场把前一片段冻在末帧并各占一半() {
-        let a = clip("a", 0, 10);
-        let mut b = clip("b", 10, 10);
+        let a = clip_layer("a", 0, 10);
+        let mut b = clip_layer("b", 10, 20);
         b.transition_in = Some(TransitionSpec {
             kind: transition_kind::CROSS_DISSOLVE.to_string(),
             duration: 4,
         });
         let p = project(vec![video(vec![a, b])]);
 
-        let composite = evaluate(&p, 10);
+        let composite = evaluate_v2(&p, 10);
         assert_eq!(composite.layers.len(), 2);
         assert_eq!(composite.layers[0].clip_id, "a");
         assert!(composite.layers[0].frozen_for_transition);
@@ -894,7 +796,7 @@ mod tests {
         assert_eq!(composite.layers[1].clip_id, "b");
         assert!((composite.layers[1].opacity - 0.0).abs() < 1e-6);
 
-        let composite = evaluate(&p, 12);
+        let composite = evaluate_v2(&p, 12);
         assert!(
             (composite.layers[0].opacity - 0.5).abs() < 1e-6,
             "淡出那一半"
@@ -904,20 +806,20 @@ mod tests {
             "淡入那一半"
         );
 
-        let composite = evaluate(&p, 14);
+        let composite = evaluate_v2(&p, 14);
         assert_eq!(composite.layers.len(), 1, "转场走完就不该再有冻帧层");
         assert_eq!(composite.layers[0].clip_id, "b");
     }
 
     #[test]
     fn 没有前驱时转场只把自己淡入() {
-        let mut a = clip("a", 0, 10);
+        let mut a = clip_layer("a", 0, 10);
         a.transition_in = Some(TransitionSpec {
             kind: transition_kind::CROSS_DISSOLVE.to_string(),
             duration: 4,
         });
         let p = project(vec![video(vec![a])]);
-        let composite = evaluate(&p, 0);
+        let composite = evaluate_v2(&p, 0);
         assert_eq!(composite.layers.len(), 1, "没有前驱就不该造层");
         assert!(
             (composite.layers[0].opacity - 0.0).abs() < 1e-6,
@@ -927,7 +829,7 @@ mod tests {
 
     #[test]
     fn 转场权重与关键帧相乘() {
-        let mut b = clip("b", 10, 10);
+        let mut b = clip_layer("b", 10, 20);
         b.keyframes = vec![
             Keyframe {
                 frame: 0,
@@ -946,8 +848,8 @@ mod tests {
             kind: transition_kind::CROSS_DISSOLVE.to_string(),
             duration: 2,
         });
-        let p = project(vec![video(vec![clip("a", 0, 10), b])]);
-        let composite = evaluate(&p, 11);
+        let p = project(vec![video(vec![clip_layer("a", 0, 10), b])]);
+        let composite = evaluate_v2(&p, 11);
         let top = composite.layers.iter().find(|l| l.clip_id == "b").unwrap();
         let expected = (1.0_f32 / 9.0) * 0.5;
         assert!(
@@ -959,114 +861,8 @@ mod tests {
 
     #[test]
     fn 求值只依赖帧号不看墙钟() {
-        let p = project(vec![video(vec![clip("a", 0, 10)])]);
-        assert_eq!(evaluate(&p, 3), evaluate(&p, 3));
-    }
-
-    #[test]
-    fn v1_求值出的层带恒定的默认混合与调整标记() {
-        use dhampir_timeline::schema::{Clip, Project, TimebaseDto, Track, TrackKind, Transform};
-        let project = Project {
-            schema: 1,
-            timebase: TimebaseDto { num: 30, den: 1 },
-            tracks: vec![Track {
-                id: "v1".to_string(),
-                kind: TrackKind::Video,
-                clips: vec![Clip {
-                    id: "c1".to_string(),
-                    source: "a.mp4".to_string(),
-                    source_in: 0,
-                    track_at: 0,
-                    duration: 10,
-                    transform: Transform {
-                        x: 0.0,
-                        y: 0.0,
-                        scale: 1.0,
-                        rotation_deg: 0.0,
-                    },
-                    opacity: 1.0,
-                    effects: Vec::new(),
-                    keyframes: Vec::new(),
-                    transition_in: None,
-                }],
-            }],
-        };
-        let composite = evaluate(&project, 0);
-        assert_eq!(composite.layers.len(), 1);
-        // v1 的契约里**没有**这两个概念。求值结果必须是恒定的默认值 ——
-        // 否则就是「从不存在的信息里编出了东西」，那种编造在两端会各自演化。
-        assert_eq!(composite.layers[0].blend, BlendMode::Normal);
-        assert!(!composite.layers[0].is_adjustment);
-    }
-
-    fn v1_fixture() -> Project {
-        use dhampir_timeline::schema::{
-            Clip, Project, TimebaseDto, Track, TrackKind, Transform, TransitionSpec,
-            transition_kind,
-        };
-        let clip =
-            |id: &str, at: Frame, duration: Frame, transition: Option<TransitionSpec>| Clip {
-                id: id.to_string(),
-                source: format!("{id}.mp4"),
-                source_in: 0,
-                track_at: at,
-                duration,
-                transform: Transform {
-                    x: 0.0,
-                    y: 0.0,
-                    scale: 1.0,
-                    rotation_deg: 30.0,
-                },
-                opacity: 0.5,
-                effects: Vec::new(),
-                keyframes: Vec::new(),
-                transition_in: transition,
-            };
-        Project {
-            schema: 1,
-            timebase: TimebaseDto { num: 30, den: 1 },
-            tracks: vec![Track {
-                id: "v1".to_string(),
-                kind: TrackKind::Video,
-                clips: vec![
-                    clip("a", 0, 10, None),
-                    clip(
-                        "b",
-                        10,
-                        10,
-                        Some(TransitionSpec {
-                            kind: transition_kind::CROSS_DISSOLVE.to_string(),
-                            duration: 4,
-                        }),
-                    ),
-                ],
-            }],
-        }
-    }
-
-    #[test]
-    fn v1_与_v2_两条求值路径必须给出同一份清单() {
-        // **这是本步最重要的一条**：两条路共用关键帧与转场逻辑，
-        // 但结构不同（v1 轨上是「当前片段」，v2 每层自带 start/end）。
-        // 如果它们对同一份工程给出不同结果，那「两端一致」就有了两个来源。
-        use dhampir_timeline::layer::migrate_v1_to_v2;
-        let v1 = v1_fixture();
-        let v2 = migrate_v1_to_v2(&v1).expect("应当能迁移");
-        for frame in 0..20 {
-            let from_v1 = evaluate(&v1, frame);
-            let from_v2 = evaluate_v2(&v2, frame);
-            assert_eq!(from_v1, from_v2, "第 {frame} 帧两条路不一致");
-        }
-    }
-
-    #[test]
-    fn 转场那几帧两条路都给出冻帧层() {
-        use dhampir_timeline::layer::migrate_v1_to_v2;
-        let v2 = migrate_v1_to_v2(&v1_fixture()).unwrap();
-        let composite = evaluate_v2(&v2, 11);
-        assert_eq!(composite.layers.len(), 2, "转场中应当有冻帧层 + 当前层");
-        assert!(composite.layers[0].frozen_for_transition);
-        assert!(!composite.layers[1].frozen_for_transition);
+        let p = project(vec![video(vec![clip_layer("a", 0, 10)])]);
+        assert_eq!(evaluate_v2(&p, 3), evaluate_v2(&p, 3));
     }
 
     #[test]

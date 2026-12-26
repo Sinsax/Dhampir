@@ -1,7 +1,7 @@
 // 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。
-// 上游是 Rust 类型：crates/dhampir-timeline/src/schema.rs。
+// 上游是 Rust 类型：crates/dhampir-timeline/src/{layer.rs,project.rs}。
 //
-// 契约冻结在 schema v1；破坏性改动一律 +1（见 plan/video-editor-plan.md 的 M4 退出标准）。
+// 时间线契约是 TimelineV2（schema v4）；破坏性改动一律 +1。
 
 export type BlendMode = "normal" | "add" | "multiply" | "screen" | "darken" | "lighten" | "overlay" | "soft_light" | "difference";
 

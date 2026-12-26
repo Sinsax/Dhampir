@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const EFFECTS_RS = join(REPO_ROOT, 'crates', 'dhampir-core', 'src', 'effects.rs');
+const EFFECTS_RS = join(REPO_ROOT, 'crates', 'dhampir-effects', 'src', 'lib.rs');
 const TIMELINE_RS = join(REPO_ROOT, 'crates', 'dhampir-core', 'src', 'render', 'timeline.rs');
 
 /** 渲染器真的实现了的管线变体（写在这里，因为它是"渲染侧的事实"）。 */
@@ -35,7 +35,7 @@ export const IMPLEMENTED_PIPELINES = ['SeparableBlur', 'ColorAdjust', 'ColorMask
 /** 合法的像素空间。 */
 export const VALID_SPACES = ['Source', 'Document'];
 /**
- * 从 effects.rs 的 REGISTRY 抠出登记项：kind / pipeline / space / 有没有 radius。
+ * 从 dhampir-effects/src/lib.rs 的 REGISTRY 抠出登记项：kind / pipeline / space / 有没有 radius。
  *
  * 不做完整 Rust 解析 —— 这里要的是**能变红**，不是通用。
  * 抠不到时返回空数组，上层据此判红（空集合不许通过）。
@@ -164,7 +164,7 @@ function main() {
   if (process.argv.includes('--self-test')) { runSelfTest(); return; }
 
   if (!existsSync(EFFECTS_RS)) {
-    console.error('  - 找不到 crates/dhampir-core/src/effects.rs');
+    console.error('  - 找不到 crates/dhampir-effects/src/lib.rs');
     console.error('✗ 特效注册表守卫无法执行');
     process.exitCode = 1;
     return;

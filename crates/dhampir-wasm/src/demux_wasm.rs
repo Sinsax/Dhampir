@@ -16,7 +16,7 @@
 //! `samples` / `sync_start` / `frame_index` 五个。
 //!
 //! 删它不丢能力：它是一行直通（`host_api::to_json(&host_api::gop_slices(..))`），
-//! 而 `gop_slices` 在 `dhampir-timeline/src/host_api.rs` 有 6 条单测，
+//! 而 `gop_slices` 在 `dhampir-host-protocol/src/lib.rs` 有 6 条单测，
 //! 在 CLI 侧另有真调用（`dhampir.rs` 的 `cmd_gop`，即 `dhampir gop` 子命令）——
 //! **远端模式按段取这条路的契约在 CLI 那条腿上活着**，不靠这个没人调的导出撑。
 //! 留着的代价和 cache_wasm 那边一样：它看起来像一份兼容承诺，实际没有任何对端。
@@ -27,7 +27,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::demux::{self, VideoTrack};
 use crate::web::js_err;
-use dhampir_core::timeline::host_api;
+use dhampir_host_protocol as host_api;
 
 thread_local! {
     /// 最近一次解析出来的轨。页面只需要同时持有**一条**——预览是单片段路径，

@@ -1,0 +1,19 @@
+[package]
+name = "dhampir-effects"
+description = "dhampir 的特效注册表：EffectSpec 类型与唯一 REGISTRY 实例表（纯数据、无 GPU）。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# `Window` 是序列化契约的一部分（Effect.window），所以 serde 默认开；
+# 关掉时本 crate 不暴露任何类型（与 dhampir-timeline 的 schema 模块同一条门）。
+serde = { workspace = true, optional = true }
+schemars = { version = "1", optional = true }
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+json-schema = ["dep:schemars", "serde"]

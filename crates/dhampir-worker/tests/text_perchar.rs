@@ -38,7 +38,7 @@
 //! # 怎么跑
 //!
 //! ```text
-//! TMP=F:\para\Code\Dhampir\.workbuddy-tmp \
+//! TMP=F:\Sinsa\Code\Dhampir\.workbuddy-tmp \
 //! cargo test -p dhampir-worker --test text_perchar -- --ignored --nocapture
 //! ```
 //!

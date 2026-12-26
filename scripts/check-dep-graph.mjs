@@ -46,10 +46,28 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // ---------------------------------------------------------------------------
 const EXPECTED = new Map([
   [
+    'dhampir-effects',
+    {
+      // 特效注册表的纯数据层：EffectSpec 类型 + 唯一 REGISTRY。
+      // 不得依赖 core（无 GPU、无渲染）；timeline 反过来依赖它做默认校验入口。
+      allowed: [],
+      forbidden: PLATFORM_CRATES(),
+    },
+  ],
+  [
     'dhampir-timeline',
     {
-      allowed: [],
       // 纯数据层。沾上任何一个平台/GPU crate 就意味着它不能再被"脱离显卡"地测。
+      // 依赖 effects 只为一件事：默认校验入口用唯一 REGISTRY。
+      allowed: ['dhampir-effects'],
+      forbidden: PLATFORM_CRATES(),
+    },
+  ],
+  [
+    'dhampir-host-protocol',
+    {
+      // 宿主返回体契约层：依赖 timeline + effects，不许依赖 core。
+      allowed: ['dhampir-timeline', 'dhampir-effects'],
       forbidden: PLATFORM_CRATES(),
     },
   ],
@@ -64,14 +82,14 @@ const EXPECTED = new Map([
     'dhampir-core',
     {
       // 不依赖 dhampir-media：渲染图不该知道 MP4 长什么样。
-      allowed: ['dhampir-timeline'],
+      allowed: ['dhampir-timeline', 'dhampir-effects'],
       forbidden: [],
     },
   ],
   [
     'dhampir-wasm',
     {
-      allowed: ['dhampir-core', 'dhampir-media'],
+      allowed: ['dhampir-core', 'dhampir-media', 'dhampir-host-protocol'],
       // 宿主之间互不依赖——它们是同一份 core 的两个出口，不是彼此的一部分。
       forbidden: ['dhampir-worker'],
     },
@@ -79,7 +97,7 @@ const EXPECTED = new Map([
   [
     'dhampir-worker',
     {
-      allowed: ['dhampir-core', 'dhampir-media'],
+      allowed: ['dhampir-core', 'dhampir-media', 'dhampir-host-protocol'],
       forbidden: ['dhampir-wasm'],
     },
   ],
@@ -402,6 +420,16 @@ const RULE_SELF_TESTS = [
     name: 'core 依赖 media 要被抓',
     crate: 'dhampir-core',
     deps: [{ name: 'dhampir-media', kind: 'normal' }],
+  },
+  {
+    name: 'effects 依赖 core 要被抓',
+    crate: 'dhampir-effects',
+    deps: [{ name: 'dhampir-core', kind: 'normal' }],
+  },
+  {
+    name: 'host-protocol 依赖 core 要被抓',
+    crate: 'dhampir-host-protocol',
+    deps: [{ name: 'dhampir-core', kind: 'normal' }],
   },
   {
     name: 'timeline 依赖 wgpu 要被抓',

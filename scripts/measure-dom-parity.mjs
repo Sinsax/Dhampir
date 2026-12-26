@@ -491,7 +491,7 @@ function solidRgba(width, height, color) {
 
 function baseDoc(size, background) {
   return {
-    project_schema: 1,
+    project_schema: 2,
     generator: { app: 'measure-dom-parity', version: '0.0.1' },
     meta: { title: 'DOM 差异量测', created_at: null, modified_at: null },
     render_hints: { width: size[0], height: size[1], background: background, format: 'png' },

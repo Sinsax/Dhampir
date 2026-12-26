@@ -22,8 +22,8 @@
 - **现象**：`records/m0/README.md:144-145` 写「**不证明 Linux 上跑得通。** 本机是 Windows。`x86_64-unknown-linux-gnu` 的 `cargo check` 在本机过了（**见根 `README.md`**），但 `cargo check` 不链接、也不运行。」——而根 `README.md` 里**没有任何** `Linux` / `linux` / `x86_64` / `交叉` 字样（全文件 grep，0 命中）；`records/m0/` 里也没有该命令的任何产物。真正做了这条断言的是 `plan/video-editor-plan.md:135`（退出标准第 1 条的子句「另加了 `x86_64-unknown-linux-gnu` 交叉 check」）与 `:116`（§3 T0.6 下的「已在本机预验」），两处都只是文字，没有落盘证据。
 - **我的独立测量**：交叉 check 本身是**真的**——
   ```powershell
-  cd F:/para/Code/Dhampir/target/review-m0/clone
-  $env:CARGO_TARGET_DIR='F:/para/Code/Dhampir/target/review-m0/target'
+  cd F:/Sinsa/Code/Dhampir/target/review-m0/clone
+  $env:CARGO_TARGET_DIR='F:/Sinsa/Code/Dhampir/target/review-m0/target'
   cargo check --workspace --target x86_64-unknown-linux-gnu
   # 退出码 0（Finished `dev` profile），target 已预装
   ```
@@ -58,7 +58,7 @@
 
 - **现象**：`README.md:54` 写「全仓 50 个文本文件全是 LF、无 BOM、合法 UTF-8」。同一命令在**干净克隆**里是 **45** 个文件：
   ```powershell
-  cd F:/para/Code/Dhampir/target/review-m0/clone
+  cd F:/Sinsa/Code/Dhampir/target/review-m0/clone
   node scripts/check-text-hygiene.mjs   # ✓ 文本卫生：45 个文件全是 LF、无 BOM、合法 UTF-8；退出码 0
   ```
   记录里 `guard-text-hygiene.txt` 是 50。差的 5 个是被 `.gitignore:15` 忽略的 `crates/dhampir-wasm/pkg-node/` 构建产物——即 50 是「作者机器当时的现场数」，不是「提交内容」的属性。

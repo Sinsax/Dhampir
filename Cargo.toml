@@ -1,11 +1,13 @@
 # dhampir · Cargo workspace 根
 #
 # 依赖方向（指导文档「crate 家族命名」）单向无环：
-#   dhampir-timeline   无内部依赖（纯数据，零 GPU 依赖）
+#   dhampir-effects    无内部依赖（纯数据：EffectSpec 类型 + 唯一 REGISTRY）
+#   dhampir-timeline   依赖 effects（纯数据，零 GPU 依赖）
 #   dhampir-media      依赖 timeline            ← 纯契约 trait，连 wgpu 都不依赖
-#   dhampir-core       依赖 timeline            ← 最贵资产，禁止任何 #[cfg]
-#   dhampir-wasm       依赖 core + media        ← 仅 wasm32
-#   dhampir-worker     依赖 core + media        ← 仅 native
+#   dhampir-core       依赖 timeline + effects  ← 最贵资产，禁止任何 #[cfg]
+#   dhampir-host-protocol 依赖 timeline + effects ← 宿主 API 的返回体形状（独立契约层）
+#   dhampir-wasm       依赖 core + media + host-protocol ← 仅 wasm32
+#   dhampir-worker     依赖 core + media + host-protocol ← 仅 native
 # wasm 与 worker 互不依赖 —— 它们是同一份 core 的两个宿主。
 #
 # 「media 依赖 timeline」不是笔误：`VideoInfo` 里的时间基必须与时间轴用的是
@@ -17,6 +19,8 @@
 resolver = "3"
 members = [
     "crates/dhampir-timeline",
+    "crates/dhampir-effects",
+    "crates/dhampir-host-protocol",
     "crates/dhampir-media",
     "crates/dhampir-core",
     "crates/dhampir-wasm",
@@ -34,10 +38,12 @@ rust-version = "1.87" # = wgpu 30.0.1 的 MSRV
 #   Unicode-3.0），没有 copyleft。第三方清单由 `node scripts/licenses.mjs --check` 钉住。
 license = "Apache-2.0"
 authors = ["dhampir contributors"]
-repository = "https://github.com/Sinsax/Dhampir"  # 五个 crate 各自 `repository.workspace = true` 继承这里
+repository = "https://github.com/Sinsax/Dhampir"  # 七个 crate 各自 `repository.workspace = true` 继承这里
 
 [workspace.dependencies]
 dhampir-timeline = { version = "0.5.0", path = "crates/dhampir-timeline" }
+dhampir-effects = { version = "0.5.0", path = "crates/dhampir-effects", default-features = false }
+dhampir-host-protocol = { version = "0.5.0", path = "crates/dhampir-host-protocol" }
 dhampir-media = { version = "0.5.0", path = "crates/dhampir-media" }
 dhampir-core = { version = "0.5.0", path = "crates/dhampir-core" }
 

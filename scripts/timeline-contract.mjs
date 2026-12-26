@@ -17,21 +17,17 @@ import { fileURLToPath } from 'node:url';
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * 契约的**三种形态**，各生成一份派生物。
+ * 契约的**两种形态**，各生成一份派生物。
  *
- * 为什么是三份而不是一份：`emit_schema` 一直能出三种，但这里原先只生成了
- * `--project-v1`（默认值），于是 `schema/` 里唯一那份描述的是**已冻结的 v1 兼容形态**，
- * 而运行时实际认的是 v3 契约。那是"派生物没跟上运行时"，不是"生成器不行"。
- *
- * 三份都要，因为它们的用途不同：
+ * 为什么是两份而不是一份：`emit_schema` 能出两种，而它们用途不同：
  *   - `doc-v1`      写入形态（工程文件），前端存盘/读盘看它；
- *   - `timeline-v3` **运行时契约本体**，两端渲染一致性看它；
- *   - `timeline-v1` v1 兼容形态，**迁移梯子依赖它**，不能删。
+ *   - `timeline-v4` **运行时契约本体**，两端渲染一致性看它。
+ *
+ * v1 的裸契约（`timeline-v1`）已随 v1 schema 删除，不再生成。
  */
 export const FORMS = [
   { form: '--doc', stem: 'doc-v1' },
   { form: '--timeline', stem: 'timeline-v4' },
-  { form: '--project-v1', stem: 'timeline-v1' },
 ];
 
 /** 某个形态的派生物路径。 */
@@ -42,17 +38,13 @@ export function pathsFor(stem) {
   };
 }
 
-/** 旧的单份常量，保留给既有调用方（守卫与自检都用它）。 */
-export const SCHEMA_PATH = pathsFor('timeline-v1').schema;
-export const DTS_PATH = pathsFor('timeline-v1').dts;
-
 /** 去掉 BOM。仓库约定是全仓无 BOM，而 PowerShell 的 Out-File 爱加一个。 */
 export function stripBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 /** 跑 Rust 侧的导例程，拿回 JSON Schema 文本。`form` 见 {@link FORMS}。 */
-export function schemaFromRust(form = '--project-v1') {
+export function schemaFromRust(form = '--doc') {
   // 捕获 cargo 的输出走**文件重定向**，不走管道（第 80 轮改）。
   //
   // 受限环境（沙箱 / 某些 CI 策略）里**建不出命名管道**，`execFileSync` 默认的
@@ -164,9 +156,9 @@ export function emitDts(schema) {
   const defs = schema.$defs === undefined ? {} : schema.$defs;
   const lines = [
     '// 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。',
-    '// 上游是 Rust 类型：crates/dhampir-timeline/src/schema.rs。',
+    '// 上游是 Rust 类型：crates/dhampir-timeline/src/{layer.rs,project.rs}。',
     '//',
-    '// 契约冻结在 schema v1；破坏性改动一律 +1（见 plan/video-editor-plan.md 的 M4 退出标准）。',
+    '// 时间线契约是 TimelineV2（schema v4）；破坏性改动一律 +1。',
     '',
   ];
   for (const name of Object.keys(defs).sort()) {

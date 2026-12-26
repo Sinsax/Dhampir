@@ -228,7 +228,7 @@ vs [`outline-blob-after.png`](../../.evidence/outline-blob-after.png)（可读�
 ### 遗留（下一轮接手）
 
 那条判据的**量纲**与"开描边后的两灰阶渲染"不匹配，**但改它属于 YekiTrim 那一侧的活**
-（判据在 `F:/para/Code/YekiTrim/scripts/`），不在本缺陷的范围内。
+（判据在 `F:/Sinsa/Code/YekiTrim/scripts/`），不在本缺陷的范围内。
 本缺陷的验收**不依赖**它：本条的真机证据是**它自己那套**（灰度两峰 + 填充密度 0.385）。
 ⇒ 记在这里是让下一个人知道：**跑那条判据红了 4 档，先看这里，别以为是底座又坏了**。
 

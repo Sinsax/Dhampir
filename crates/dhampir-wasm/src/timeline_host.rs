@@ -111,7 +111,7 @@
 //! 不是调用记录；T2 那条判据验的是"行位图按清单下标上、下"，
 //! 由 `set_text_bitmap`（留着）与 `text_frame` 的作废语义共同兑现。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 
 use dhampir_core::animation::{decode as decode_animation, detect_format};
@@ -136,12 +136,12 @@ use dhampir_core::render::{
 };
 // 宿主 API 的返回体形状：**有名字、有测试钉住**，不再用宏手写。
 use dhampir_core::timeline::history::History;
-use dhampir_core::timeline::host_api;
 use dhampir_core::timeline::project::{AssetKind, ProjectDoc, load_doc, validate_project_doc};
 use dhampir_core::timeline::schema::Issue;
 use dhampir_core::timeline::subtitle::{parse_ass, parse_srt};
 use dhampir_core::timeline::text_layout::{LinePlacement, NormalizedRect, border_px, place_line};
 use dhampir_core::wgpu;
+use dhampir_host_protocol as host_api;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, HtmlVideoElement};
 
@@ -248,6 +248,30 @@ thread_local! {
 
 /// 历史层的上限（**条**）。一条是一份整份快照，所以这个数与 CLI 的那个同量级即可。
 const HISTORY_CAP: usize = 64;
+
+thread_local! {
+    /// 文档修订号：open=0，成功 doc 命令 / undo / redo 各 +1；失败 / view / noop 不涨。
+    static REV: Cell<u32> = const { Cell::new(0) };
+}
+
+fn history_view() -> host_api::HistoryView {
+    HISTORY.with(|h| {
+        let history = h.borrow();
+        host_api::HistoryView {
+            can_undo: history.can_undo(),
+            can_redo: history.can_redo(),
+            undo_label: history.undo_label().map(str::to_string),
+            redo_label: history.redo_label().map(str::to_string),
+        }
+    })
+}
+
+fn editor_state_view() -> host_api::EditorStateView {
+    host_api::EditorStateView {
+        rev: REV.with(|r| r.get()),
+        history: history_view(),
+    }
+}
 
 thread_local! {
     /// 已登记的字幕表：素材 id -> 字幕条。
@@ -455,14 +479,7 @@ struct CacheRequest {
 
 /// `begin_frame` 失败时的形状：**键一个都不少**（缺键在 JS 那边是 `undefined.length` 抛异常）。
 fn frame_plan_error(message: &str) -> String {
-    host_api::to_json(&serde_json::json!({
-        "ok": false,
-        "error": message,
-        "frame": serde_json::Value::Null,
-        "need": Vec::<String>::new(),
-        "reuse": Vec::<String>::new(),
-        "dropped": 0,
-    }))
+    host_api::to_json(&host_api::BeginFrameResult::failed(message))
 }
 
 /// 预渲染缓存的环形槽位表（阶段 5）。
@@ -1696,20 +1713,20 @@ impl SourceResolver for FixedSource {
 /// 加一次隐式的全局读，它就不再是「一个可以被单独看懂的转换」了。
 fn composite_result(
     composite: &Composite,
-    overlay: Option<dhampir_core::timeline::host_api::OverlayView>,
-) -> dhampir_core::timeline::host_api::FrameResult {
-    dhampir_core::timeline::host_api::FrameResult {
+    overlay: Option<dhampir_host_protocol::OverlayView>,
+) -> dhampir_host_protocol::FrameResult {
+    dhampir_host_protocol::FrameResult {
         frame: composite.frame,
         layers: composite
             .layers
             .iter()
-            .map(|layer| dhampir_core::timeline::host_api::LayerView {
+            .map(|layer| dhampir_host_protocol::LayerView {
                 clip_id: layer.clip_id.clone(),
                 source: layer.source.clone(),
                 source_frame: layer.source_frame,
                 opacity: layer.opacity,
                 frozen_for_transition: layer.frozen_for_transition,
-                transform: dhampir_core::timeline::host_api::TransformView {
+                transform: dhampir_host_protocol::TransformView {
                     x: layer.transform.x,
                     y: layer.transform.y,
                     scale: layer.transform.scale,
@@ -1718,7 +1735,7 @@ fn composite_result(
                 effects: layer
                     .effects
                     .iter()
-                    .map(|effect| dhampir_core::timeline::host_api::EffectView {
+                    .map(|effect| dhampir_host_protocol::EffectView {
                         kind: effect.kind.clone(),
                         params: effect.params.clone(),
                     })
@@ -1809,7 +1826,7 @@ fn frame_overlay(doc: &ProjectDoc, frame: i64) -> Option<host_api::OverlayView> 
 
 /// 这个宿主实现的**宿主 API 版本**。
 ///
-/// 版本号不进每个返回体（理由见 `dhampir_core::timeline::host_api` 的模块注释）：
+/// 版本号不进每个返回体（理由见 `dhampir_host_protocol` 的模块注释）：
 /// 对端问一次，记住就够了。查版本时用这个函数，形状对不上时对照 `docs/host-api.md`
 /// —— 那份文档与这里的常量由守卫比对，所以「升了常量忘了改文档」不会静默通过。
 #[wasm_bindgen]
@@ -1848,12 +1865,12 @@ pub fn dhampir_build_id() -> String {
 /// UI 可以照着渲染成人话——不需要这一层再翻译一遍，翻译两遍就会有两套说法。
 #[wasm_bindgen]
 pub fn dhampir_project_open(json: &str) -> String {
-    // **三种形态都收**：工程文件 / 裸契约 v1 / 裸契约 v2。判定只在 load_doc 里做一次。
+    // **两种形态都收**：工程文件 / 裸契约（v2 / v3 / v4）。判定只在 load_doc 里做一次。
     let doc = match load_doc(json) {
         Ok(doc) => doc,
         Err(error) => return host_api::to_json(&host_api::OpenResult::unparsed(error)),
     };
-    let issues = validate_project_doc(&doc, dhampir_core::effects::REGISTRY);
+    let issues = validate_project_doc(&doc);
     let ok = issues.is_ok();
     PROJECT.with(|slot| {
         if ok {
@@ -1861,6 +1878,7 @@ pub fn dhampir_project_open(json: &str) -> String {
             // **换一份工程就是换一条历史**：不然撤销会退到上一份工程的某一帧上去，
             // 而那种状态既不是"新工程"也不是"旧工程"，只能靠猜。
             HISTORY.with(|h| h.borrow_mut().reset());
+            REV.with(|r| r.set(0));
             // ⑤ 预渲染缓存整体作废 —— 失效判据的**第一维**（工程换了）。
             // 见 `invalidate_frame_cache` 的说明：三个维度各在哪儿点名。
             invalidate_frame_cache();
@@ -2023,25 +2041,37 @@ pub fn dhampir_project_edit(op_json: &str) -> String {
     let op: dhampir_core::timeline::edit::EditOp = match serde_json::from_str(op_json) {
         Ok(op) => op,
         Err(error) => {
-            return host_api::to_json(&serde_json::json!({
-                "ok": false,
-                "summary": "",
-                "issues": [Issue::new("bad_op", "op", format!("不认识的编辑操作：{error}"))],
-            }));
+            return host_api::to_json(&host_api::EditResultView {
+                ok: false,
+                summary: String::new(),
+                issues: vec![Issue::new(
+                    "bad_op",
+                    "op",
+                    format!("不认识的编辑操作：{error}"),
+                )],
+            });
         }
     };
     // **先把当前工程克隆出来再改。** PROJECT 是 RefCell：一边 borrow 一边 borrow_mut
     // 会直接 panic，而那句话在 wasm 里就是一个 unreachable（整页死）。
     let current = PROJECT.with(|slot| slot.borrow().clone());
     let Some(doc) = current else {
-        return host_api::to_json(&serde_json::json!({
-            "ok": false,
-            "summary": "",
-            "issues": [Issue::new("no_project", "project", "还没有载入通过校验的工程".to_string())],
-        }));
+        return host_api::to_json(&host_api::EditResultView {
+            ok: false,
+            summary: String::new(),
+            issues: vec![Issue::new(
+                "no_project",
+                "project",
+                "还没有载入通过校验的工程".to_string(),
+            )],
+        });
     };
-    let outcome = dhampir_core::timeline::edit::apply(&doc, dhampir_core::effects::REGISTRY, &op);
-    if outcome.is_ok() {
+    let outcome = dhampir_core::timeline::edit::apply(&doc, &op);
+    // **noop 不算一步**：成功但文档一个字节都没变（move 到原位、空 batch、
+    // setProps 同值……）不压历史、不涨 rev —— 契约：「失败 / view / noop 不涨」。
+    // 不判这一下，用户按一次撤销会「没反应」：栈顶压着一份与当前相同的快照。
+    let changed = outcome.is_ok() && outcome.doc != doc;
+    if changed {
         // **成了才写回。** 没成就让宿主里那份保持原样 —— 半改状态比失败更难查。
         //
         // 历史也在这里压：`doc` 是**改动前**那一份，压的正是「退一步能回到哪」。
@@ -2056,16 +2086,17 @@ pub fn dhampir_project_edit(op_json: &str) -> String {
             h.borrow_mut().push(label, doc.clone());
         });
         PROJECT.with(|slot| *slot.borrow_mut() = Some(outcome.doc.clone()));
+        REV.with(|r| r.set(r.get().saturating_add(1)));
         // ⑤ 失效判据的**第一维**（工程被编辑）。预览模式下 参照实现 多半是
         // "重新转译 → open"，但"编辑"这条路在别的调用方那里是活的
         //（`web/app.js` 就调它）—— 漏掉这一句的后果是"编辑之后画面还是旧的"。
         invalidate_frame_cache();
     }
-    host_api::to_json(&serde_json::json!({
-        "ok": outcome.is_ok(),
-        "summary": outcome.summary,
-        "issues": outcome.issues,
-    }))
+    host_api::to_json(&host_api::EditResultView {
+        ok: outcome.is_ok(),
+        summary: outcome.summary,
+        issues: outcome.issues,
+    })
 }
 
 /// 撤销一步 / 重做一步。**规则与 CLI 的 `edit --undo` 是同一份**（`timeline::history`）。
@@ -2079,11 +2110,15 @@ fn project_history_step(undo: bool) -> String {
     use dhampir_core::timeline::schema::Issue;
     let current = PROJECT.with(|slot| slot.borrow().clone());
     let Some(doc) = current else {
-        return host_api::to_json(&serde_json::json!({
-            "ok": false,
-            "summary": "",
-            "issues": [Issue::new("no_project", "project", "还没有载入通过校验的工程".to_string())],
-        }));
+        return host_api::to_json(&host_api::EditResultView {
+            ok: false,
+            summary: String::new(),
+            issues: vec![Issue::new(
+                "no_project",
+                "project",
+                "还没有载入通过校验的工程".to_string(),
+            )],
+        });
     };
     let restored = HISTORY.with(|h| {
         let mut history = h.borrow_mut();
@@ -2099,24 +2134,25 @@ fn project_history_step(undo: bool) -> String {
         } else {
             ("nothing_to_redo", "没有可重做的步骤")
         };
-        return host_api::to_json(&serde_json::json!({
-            "ok": false,
-            "summary": "",
-            "issues": [Issue::new(code, "history", message.to_string())],
-        }));
+        return host_api::to_json(&host_api::EditResultView {
+            ok: false,
+            summary: String::new(),
+            issues: vec![Issue::new(code, "history", message.to_string())],
+        });
     };
     PROJECT.with(|slot| *slot.borrow_mut() = Some(snapshot.doc));
+    REV.with(|r| r.set(r.get().saturating_add(1)));
     // ⑤ 失效判据的**第一维**（工程被撤回 / 重做到另一份）。
     invalidate_frame_cache();
-    host_api::to_json(&serde_json::json!({
-        "ok": true,
-        "summary": if undo {
+    host_api::to_json(&host_api::EditResultView {
+        ok: true,
+        summary: if undo {
             format!("撤销：{}", snapshot.label)
         } else {
             format!("重做：{}", snapshot.label)
         },
-        "issues": [],
-    }))
+        issues: Vec::new(),
+    })
 }
 
 #[wasm_bindgen]
@@ -2127,6 +2163,114 @@ pub fn dhampir_project_undo() -> String {
 #[wasm_bindgen]
 pub fn dhampir_project_redo() -> String {
     project_history_step(false)
+}
+
+/// 当前文档修订号与可读历史状态。
+#[wasm_bindgen]
+pub fn dhampir_editor_state() -> String {
+    host_api::to_json(&editor_state_view())
+}
+
+/// 全部文档命令的 id / title / scope / args schema。
+#[wasm_bindgen]
+pub fn dhampir_command_specs() -> String {
+    host_api::to_json(&dhampir_core::timeline::commands::command_specs())
+}
+
+/// 属性面板 / 关键帧菱形用的 schema（N3）：`ElementTypeSpec.props` + `EffectSpec.params`。
+///
+/// 与 Rust 注册表同源（`dhampir_core::timeline::commands::editor_schema_json`）——
+/// UI 不写第二张表。
+#[wasm_bindgen]
+pub fn dhampir_editor_schema() -> String {
+    host_api::to_json(&dhampir_core::timeline::commands::editor_schema_json())
+}
+
+/// 执行一个文档命令；`base_rev` 不匹配时不应用并返回 `stale_document`。
+#[wasm_bindgen]
+pub fn dhampir_command_apply(command_id: &str, args_json: &str, base_rev: u32) -> String {
+    let current_rev = REV.with(|r| r.get());
+    let current = PROJECT.with(|slot| slot.borrow().clone());
+    let Some(doc) = current else {
+        return host_api::to_json(&host_api::CommandOutcome {
+            ok: false,
+            rev: current_rev,
+            summary: String::new(),
+            issues: vec![Issue::new(
+                "no_project",
+                "project",
+                "还没有载入通过校验的工程".to_string(),
+            )],
+            history: history_view(),
+        });
+    };
+    if base_rev != current_rev {
+        return host_api::to_json(&host_api::CommandOutcome {
+            ok: false,
+            rev: current_rev,
+            summary: String::new(),
+            issues: vec![Issue::new(
+                "stale_document",
+                "rev",
+                format!("base_rev {base_rev} 与当前 rev {current_rev} 不一致"),
+            )],
+            history: history_view(),
+        });
+    }
+    let args: serde_json::Value = match serde_json::from_str(args_json) {
+        Ok(value) => value,
+        Err(error) => {
+            return host_api::to_json(&host_api::CommandOutcome {
+                ok: false,
+                rev: current_rev,
+                summary: String::new(),
+                issues: vec![Issue::new(
+                    "bad_args",
+                    "args",
+                    format!("参数不是合法 JSON：{error}"),
+                )],
+                history: history_view(),
+            });
+        }
+    };
+    let outcome = match dhampir_core::timeline::commands::apply_command(&doc, command_id, &args) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let code = match error {
+                dhampir_core::timeline::commands::CommandError::UnknownCommand(_) => {
+                    "unknown_command"
+                }
+                dhampir_core::timeline::commands::CommandError::BadArgs(_) => "bad_args",
+            };
+            return host_api::to_json(&host_api::CommandOutcome {
+                ok: false,
+                rev: current_rev,
+                summary: String::new(),
+                issues: vec![Issue::new(code, "command", error.to_string())],
+                history: history_view(),
+            });
+        }
+    };
+    // 与 `dhampir_project_edit` 同一条：成功但 doc 没变 = noop，不压历史 / 不涨 rev。
+    let changed = outcome.is_ok() && outcome.doc != doc;
+    if changed {
+        let label = if outcome.summary.is_empty() {
+            "命令编辑".to_string()
+        } else {
+            outcome.summary.clone()
+        };
+        HISTORY.with(|h| h.borrow_mut().push(label, doc.clone()));
+        PROJECT.with(|slot| *slot.borrow_mut() = Some(outcome.doc.clone()));
+        REV.with(|r| r.set(r.get().saturating_add(1)));
+        invalidate_frame_cache();
+    }
+    host_api::to_json(&host_api::CommandOutcome {
+        ok: outcome.is_ok(),
+        rev: REV.with(|r| r.get()),
+        summary: outcome.summary,
+        issues: outcome.issues,
+        history: history_view(),
+    })
 }
 
 /// 当前工程的**工程文件本体**（壳 + 契约）。
@@ -2151,14 +2295,12 @@ pub fn dhampir_project_frame(frame: i32) -> String {
     PROJECT.with(|slot| {
         let borrowed = slot.borrow();
         match borrowed.as_ref() {
-            None => dhampir_core::timeline::host_api::to_json(
-                &dhampir_core::timeline::host_api::FrameResult {
-                    frame: i64::from(frame),
-                    layers: Vec::new(),
-                    overlay: None,
-                    error: Some("还没有载入通过校验的工程".to_string()),
-                },
-            ),
+            None => dhampir_host_protocol::to_json(&dhampir_host_protocol::FrameResult {
+                frame: i64::from(frame),
+                layers: Vec::new(),
+                overlay: None,
+                error: Some("还没有载入通过校验的工程".to_string()),
+            }),
             Some(doc) => {
                 let assets = assets_with_animation_truth(doc);
                 host_api::to_json(&composite_result(
@@ -2307,11 +2449,11 @@ pub async fn dhampir_sample_project_render_png(
 ) -> Result<Vec<u8>, JsValue> {
     // 刻意**不碰** thread_local 里的工程：这个入口要能被独立调用（驱动直接喂 JSON），
     // 免得比对结果依赖"页面之前打开了什么"。
-    // 三种形态都收（这里是 v1 裸契约），但**求值一律走 v2** ——
+    // 两种形态都收（这里是 v2 裸契约），但**求值一律走 v2** ——
     // 这样浏览器侧只剩一条求值路径。这条路径与 native 的 render_project 一起被
     // check-dual-end.mjs 逐像素盯着：如果迁移改了语义，那边会立刻变红。
     let doc = load_doc(&project_json).map_err(|e| js_err(format!("工程载入失败：{e}")))?;
-    let issues = validate_project_doc(&doc, dhampir_core::effects::REGISTRY);
+    let issues = validate_project_doc(&doc);
     if !issues.is_ok() {
         return Err(js_err(format!(
             "工程没通过校验：{} 条错误 / {} 条警告",
@@ -2657,50 +2799,51 @@ pub fn dhampir_project_begin_frame(sources_json: &str) -> String {
         };
         // 缓存读数（**只给人看，不参与任何判定**）。走这个导出回报，是为了不给契约再加承诺面。
         let cache_stats = match host.frame_cache.as_ref() {
-            Some(cache) => serde_json::json!({
-                "requested": true,
-                "enabled": true,
-                "hits": cache.hits,
-                "misses": cache.misses,
-                "stored": cache.stored,
-                "capacity": cache.slots.len(),
-                "size": [cache.size.0, cache.size.1],
-                "format": format!("{:?}", cache.format),
-                "back_seconds": cache.back_seconds,
-                "forward_seconds": cache.forward_seconds,
-            }),
-            None => serde_json::json!({
-                "requested": host.cache_request.is_some(),
-                "enabled": false,
-                "hits": 0,
-                "misses": 0,
-                "stored": 0,
-                "capacity": 0,
-                "size": [0, 0],
-                "format": "",
-                "back_seconds": 0.0,
-                "forward_seconds": 0.0,
-            }),
+            Some(cache) => host_api::FrameCacheStatsView {
+                requested: true,
+                enabled: true,
+                hits: cache.hits,
+                misses: cache.misses,
+                stored: cache.stored,
+                capacity: cache.slots.len(),
+                size: [cache.size.0, cache.size.1],
+                format: format!("{:?}", cache.format),
+                back_seconds: cache.back_seconds,
+                forward_seconds: cache.forward_seconds,
+            },
+            None => host_api::FrameCacheStatsView {
+                requested: host.cache_request.is_some(),
+                enabled: false,
+                hits: 0,
+                misses: 0,
+                stored: 0,
+                capacity: 0,
+                size: [0, 0],
+                format: String::new(),
+                back_seconds: 0.0,
+                forward_seconds: 0.0,
+            },
         };
-        host_api::to_json(&serde_json::json!({
-            "ok": true,
-            "frame": plan.frame,
-            "need": need,
-            "reuse": reuse,
-            "dropped": dropped,
+        host_api::to_json(&host_api::BeginFrameResult {
+            ok: true,
+            error: None,
+            frame: plan.frame,
+            need,
+            reuse,
+            dropped,
             // 缓存建表是**惰性**的（在 draw 里按 sink 尺寸建），所以第一次问时 `enabled`
             // 可能还是 false —— 下一帧就对了（`draw` 已经建过表）。
-            "cached": cached,
-            "cache": cache_stats,
+            cached: Some(cached),
+            cache: Some(cache_stats),
             // 阶段 4 的观测计数（**只给人看，不参与任何判定**）。
             // 走这个导出回报，是为了不给 API 契约再加一个承诺面。
-            "uploads": {
-                "reused": host.upload_stats.reused,
-                "copied": host.upload_stats.copied,
-                "submits": host.upload_stats.submits,
-                "skipped": host.upload_stats.submits_skipped,
-            },
-        }))
+            uploads: Some(host_api::UploadStatsView {
+                reused: host.upload_stats.reused,
+                copied: host.upload_stats.copied,
+                submits: host.upload_stats.submits,
+                skipped: host.upload_stats.submits_skipped,
+            }),
+        })
     })
 }
 
@@ -3038,22 +3181,7 @@ pub fn dhampir_project_preroll(frame: i32) -> Result<(), JsValue> {
 /// 少一个键，JS 那边就是 `undefined.length` 抛异常 —— 而异常看起来像「页面坏了」，
 /// 不像「这一帧没有字幕」。调用方要能无条件地遍历这两个数组。
 fn text_frame_error(frame: i64, message: &str) -> String {
-    host_api::to_json(&serde_json::json!({
-        "frame": frame,
-        "error": message,
-        "subtitle_assets": 0,
-        "items": [],
-        "danmaku": [],
-        "placements": [],
-        "danmaku_placements": [],
-        "color": serde_json::Value::Null,
-        "outline": serde_json::Value::Null,
-        "dropped_lines": 0,
-        "dropped_danmaku": 0,
-        "unplaced_lines": 0,
-        "unplaced_danmaku": 0,
-        "issues": [],
-    }))
+    host_api::to_json(&host_api::TextFrameErrorView::failed(frame, message))
 }
 
 /// 工程里登记了、而宿主这里还没有表的字幕素材。
@@ -3139,48 +3267,52 @@ pub fn dhampir_project_text_frame(frame: i32) -> String {
                 format!("字幕素材 {asset_id} 没有交给宿主：先调 dhampir_project_set_subtitles"),
             ));
         }
-        let (items, danmaku_items, subtitle_style, danmaku_style, dropped_lines, dropped_danmaku) =
-            match &overlay {
-                Some(overlay) => (
-                    overlay.items.iter().map(text_item_json).collect::<Vec<_>>(),
-                    overlay
-                        .danmaku
-                        .iter()
-                        .map(|item| danmaku_item_json(item))
-                        .collect::<Vec<_>>(),
-                    // 与上面 typed 那条同口径：轨道级样式从**条目**上取。
-                    overlay
-                        .items
-                        .first()
-                        .map(|item| text_style_json(&item.track_style))
-                        .unwrap_or(serde_json::Value::Null),
-                    // ⚠️ **弹幕的画法从条目上取，不再有帧级的 `danmaku_style`**。
-                    //
-                    // `0e3209b` 把弹幕的轨道级样式从"帧级共享槽"搬成了
-                    // `DanmakuTextItem::track_style`（那次修的是"两条轨并存时
-                    // 后一条的样式覆盖前一条"的 bug），**但漏改了本文件** ⇒
-                    // 这里一直编译不过。搬家的语义是：同一轨的每一条**都带着**
-                    // 自己那份轨道级样式，所以取**第一条**就是这一帧弹幕的画法。
-                    //
-                    // 没有弹幕条目时给 `Null`（不是"凭空造一份默认样式"）——
-                    // 消费方据此知道"这一帧没有弹幕"，与"有弹幕但样式是默认值"分开。
-                    overlay
-                        .danmaku
-                        .first()
-                        .map(|item| text_style_json(&item.track_style))
-                        .unwrap_or(serde_json::Value::Null),
-                    overlay.dropped_lines,
-                    overlay.dropped_danmaku,
-                ),
-                None => (
-                    Vec::new(),
-                    Vec::new(),
-                    serde_json::Value::Null,
-                    serde_json::Value::Null,
-                    0,
-                    0,
-                ),
-            };
+        let (
+            items,
+            danmaku_items,
+            subtitle_style,
+            danmaku_style,
+            dropped_lines,
+            dropped_danmaku,
+        ): (
+            Vec<host_api::TextFrameItemView>,
+            Vec<host_api::DanmakuFrameItemView>,
+            Option<host_api::TextFrameStyleView>,
+            Option<host_api::TextFrameStyleView>,
+            usize,
+            usize,
+        ) = match &overlay {
+            Some(overlay) => (
+                overlay.items.iter().map(text_frame_item).collect::<Vec<_>>(),
+                overlay
+                    .danmaku
+                    .iter()
+                    .map(danmaku_frame_item)
+                    .collect::<Vec<_>>(),
+                // 与上面 typed 那条同口径：轨道级样式从**条目**上取。
+                overlay
+                    .items
+                    .first()
+                    .map(|item| text_frame_style(&item.track_style)),
+                // ⚠️ **弹幕的画法从条目上取，不再有帧级的 `danmaku_style`**。
+                //
+                // `0e3209b` 把弹幕的轨道级样式从"帧级共享槽"搬成了
+                // `DanmakuTextItem::track_style`（那次修的是"两条轨并存时
+                // 后一条的样式覆盖前一条"的 bug），**但漏改了本文件** ⇒
+                // 这里一直编译不过。搬家的语义是：同一轨的每一条**都带着**
+                // 自己那份轨道级样式，所以取**第一条**就是这一帧弹幕的画法。
+                //
+                // 没有弹幕条目时给 `None`（不是"凭空造一份默认样式"）——
+                // 消费方据此知道"这一帧没有弹幕"，与"有弹幕但样式是默认值"分开。
+                overlay
+                    .danmaku
+                    .first()
+                    .map(|item| text_frame_style(&item.track_style)),
+                overlay.dropped_lines,
+                overlay.dropped_danmaku,
+            ),
+            None => (Vec::new(), Vec::new(), None, None, 0, 0),
+        };
         // 有行、却算不出落点的那些：**数出来**。静默少一行，看起来与「这一行本来就没有」一样。
         // 字幕与弹幕各数各的：落点算不出来的原因不同（字幕是行盒没高度/目标尺寸为 0，
         // 弹幕还多一种 —— 泳道排到画面外），混成一个数就分不清该去查哪一边。
@@ -3195,25 +3327,25 @@ pub fn dhampir_project_text_frame(frame: i32) -> String {
             .unwrap_or(0)
             .saturating_sub(danmaku_lines.len());
         let sequence = doc.sequence_size();
-        let json = host_api::to_json(&serde_json::json!({
-            "frame": frame,
-            "sequence": [sequence.0, sequence.1],
-            "target": [target.0, target.1],
-            "subtitle_assets": registered_subtitles(&doc, &subtitles),
-            "items": items,
-            "danmaku": danmaku_items,
-            "placements": lines.iter().map(placement_json).collect::<Vec<_>>(),
-            "danmaku_placements": danmaku_lines.iter().map(placement_json).collect::<Vec<_>>(),
+        let json = host_api::to_json(&host_api::TextFrameResult {
+            frame,
+            sequence: [sequence.0, sequence.1],
+            target: [target.0, target.1],
+            subtitle_assets: registered_subtitles(&doc, &subtitles),
+            items,
+            danmaku: danmaku_items,
+            placements: lines.iter().map(placement_view).collect::<Vec<_>>(),
+            danmaku_placements: danmaku_lines.iter().map(placement_view).collect::<Vec<_>>(),
             // **两类各一套画法**（字幕暖色、弹幕白色）—— 逐字段同名于
-            // `host_api::TextStyleView`，所以比对时不需要映射表。
-            "subtitle_style": subtitle_style,
-            "danmaku_style": danmaku_style,
-            "dropped_lines": dropped_lines,
-            "dropped_danmaku": dropped_danmaku,
-            "unplaced_lines": unplaced,
-            "unplaced_danmaku": unplaced_danmaku,
-            "issues": issues,
-        }));
+            // `host_api::TextFrameStyleView`，所以比对时不需要映射表。
+            subtitle_style,
+            danmaku_style,
+            dropped_lines,
+            dropped_danmaku,
+            unplaced_lines: unplaced,
+            unplaced_danmaku,
+            issues,
+        });
         // **算好了才记账。** JS 是照着这份清单去栅格化的，`draw` 只认这一份。
         //
         // 换清单时把旧位图一起丢掉：行号是按位置编的，新清单的 0 号位未必还是上一条字幕
@@ -3231,161 +3363,54 @@ pub fn dhampir_project_text_frame(frame: i32) -> String {
 ///
 /// **字幕行与弹幕条目共用这一份**（逐字段同名），弹幕多三个键 `lane` / `enter` / `exit`。
 /// 不用两份构造函数：两份就会各自演化，而「JS 侧按同一套键名读两处」正是这里要的。
-fn placement_json(line: &TextLineSpec) -> serde_json::Value {
-    // 这里是**落点清单**（给 JS 照着栅格化），不是"这一帧的文字清单" ——
-    // 所以它自己拼 `{text, rect}`，不共用 `text_item_json`
-    // （那份带 `opacity`/`dy_px`，是给"这一帧画什么"用的，两件事）。
-    let mut value = serde_json::json!({
-        "text": line.text,
-        "rect": {
-            "x": line.rect.x,
-            "y": line.rect.y,
-            "width": line.rect.width,
-            "height": line.rect.height,
-        },
-    });
-    value["x"] = serde_json::json!(line.placement.x);
-    value["y"] = serde_json::json!(line.placement.y);
-    value["bitmap_width"] = serde_json::json!(line.placement.bitmap_width);
-    value["bitmap_height"] = serde_json::json!(line.placement.bitmap_height);
-    value["font_px"] = serde_json::json!(line.placement.font_px);
-    // **不透明度要发给 JS**：浏览器这一侧是 JS 栅格化的，alpha 得烤进位图
-    // （`OverlayItem` 没有 alpha 字段，合成用的是位图自己的 alpha）。
-    // 这条清单以前刻意不带它 —— 代价就是"成片有淡入、预览没有"。
-    value["opacity"] = serde_json::json!(line.opacity);
-    // 描边宽度也来自共享几何 —— JS 侧照着画就行，不许自己推一遍。
-    value["border_px"] = serde_json::json!(border_px(line.placement.font_px));
-    // **逐条颜色**：JS 侧是"逐条优先、缺失才回退样式色"（`engine.js` 的 `lineColor`）。
-    // ⚠️ 这一项**曾经没发**，于是预览永远用轨道默认色 —— ASS 里的 `\c`（逐条颜色）
-    // 在预览里白配了，而 `TextLineSpec.color` 也就成了一处 `dead_code`。
-    // 这不是"少一个键"，是**两端形状不一致**：形状本身就是契约的一部分。
-    value["color"] = serde_json::json!(line.color);
-    // **这一条的缩放**：描边宽度 = `border_px * scale`（参照 `swEff = sw * wrapped.scale`）。
-    // 同一处曾经也没发，同理。
-    value["scale"] = serde_json::json!(line.scale);
-    // ⚠️ **这一条自己的轨道样式**（2026-10-16）：以前不发 ⇒ JS 只能拿帧级那一份画所有行，
-    //    而帧级那份是 `items.first()` 的 ⇒ **同屏有元素时整帧（含字幕）都穿元素的样式**
-    //    （用户报的「字幕描边被带偏」）。形状复用 `text_style_json`，别在这里另拼一份。
-    value["style"] = text_style_json(&line.style);
-    // 全是空白字符的行：栅格化出来本来就是空的，判它等于判「空格没有墨迹」。
-    value["visible"] = serde_json::json!(is_visible(&line.text));
-    if let Some(danmaku) = line.danmaku {
-        value["lane"] = serde_json::json!(danmaku.lane);
-        value["enter"] = serde_json::json!(danmaku.enter);
-        value["exit"] = serde_json::json!(danmaku.exit);
+fn placement_view(line: &TextLineSpec) -> host_api::TextPlacementView {
+    host_api::TextPlacementView {
+        text: line.text.clone(),
+        rect: line.rect.into(),
+        x: line.placement.x,
+        y: line.placement.y,
+        bitmap_width: line.placement.bitmap_width,
+        bitmap_height: line.placement.bitmap_height,
+        font_px: line.placement.font_px,
+        // 不透明度要发给 JS：浏览器这一侧是 JS 栅格化的，alpha 得烤进位图。
+        opacity: line.opacity,
+        // 描边宽度也来自共享几何 —— JS 侧照着画就行，不许自己推一遍。
+        border_px: border_px(line.placement.font_px),
+        // 逐条颜色：JS 侧「逐条优先、缺失才回退样式色」。
+        color: line.color,
+        // 这一条的缩放：描边宽度 = border_px * scale。
+        scale: line.scale,
+        // 这一条自己的轨道样式：帧级那份是 items.first() 的，同屏有元素时会串样式。
+        style: text_frame_style(&line.style),
+        // 全是空白字符的行：栅格化出来本来就是空的。
+        visible: is_visible(&line.text),
+        // 弹幕多带 lane / enter / exit（字幕没有）→ None 时这三个键不进 JSON。
+        lane: line.danmaku.map(|danmaku| danmaku.lane),
+        enter: line.danmaku.map(|danmaku| danmaku.enter),
+        exit: line.danmaku.map(|danmaku| danmaku.exit),
     }
-    value
 }
 
-/// `{text, rect, opacity, dy_px, dx_px, color, font_ratio, scale, parts}` —— 与 CLI 的
-/// `cmd_subtitle` **逐字段同名**。
+/// 一条字幕条目 → [`host_api::TextFrameItemView`]（`text_frame.items[]` 的每一项）。
 ///
-/// ⚠️ **`color` / `font_ratio` / `scale` / `parts` 这四个键曾经漏在预览侧**，
-/// 而 `scripts/web-check.mjs` 的 `--verdict subtitle` 是**逐条**比 `color` 的 ⇒
-/// 那条判定通道在 HEAD 上一直是红的（报"一端没有、另一端有"），
-/// 而它此前还会在 `compareTextStyle` 上**直接崩**，所以没人读得到结论。
+/// 逐字段同名于 CLI 的 `cmd_subtitle`。**`color` / `font_ratio` / `scale` / `parts` /
+/// `cells` 都必须带上** —— 它们是预览↔成片对拍的唯一依据，漏一个的症状是
+/// 「两边各自都看不出来」。
 ///
-/// 这不是"少一个字段"，是**两端形状不一致** —— 形状本身就是契约的一部分。
-fn text_item_json(item: &dhampir_core::overlay::TextItem) -> serde_json::Value {
-    serde_json::json!({
-        "text": item.text,
-        "rect": {
-            "x": item.rect.x,
-            "y": item.rect.y,
-            "width": item.rect.width,
-            "height": item.rect.height,
-        },
-        // 淡入淡出：两端都要能对账"这一帧多透明、偏了多少"。
-        "opacity": item.opacity,
-        "dy_px": item.dy_px,
-        // **横向偏移**（T4 抖动）。与 `dy_px` 同一条理由：漏了它，
-        // 预览侧就只能纵向抖、成片侧两轴都抖 —— 而两边**各自都看不出来**，
-        // 只有把两端的帧对起来才看得见（本仓已经栽过 `color`/`font_ratio`/`scale`/`parts`
-        // 这四个键漏在预览侧，见上面那段 ⚠️）。
-        "dx_px": item.dx_px,
-        // **逐条颜色**：同一轨里不同的条可以不一样（ASS 的 `\c`），求值层已经解析好。
-        "color": item.color,
-        // 字号与**这一条被缩了多少**：JS 侧栅格化要用（字号决定 `ctx.font`，
-        // 缩放决定描边宽度 —— 参照 `swEff = sw * scale`）。
-        "font_ratio": item.font_ratio,
-        "scale": item.scale,
-        // **高亮分段**（`.hl`），颜色已由求值层解析好。
-        // 空数组 = 没有标记，宿主走"一次画完"的老路（既有工程逐字节不变）。
-        "parts": item
-            .parts
-            .iter()
-            .map(|r| serde_json::json!({ "text": r.text, "color": r.color }))
-            .collect::<Vec<_>>(),
-        // **逐字格子（P3，2026-10-13）**：每个字的位置 + 这一帧它自己的变换。
-        //
-        // ⚠️⚠️ **必须导出** —— 这是"预览↔成片逐字对拍"的**唯一**依据。
-        //    不导出的话 P4 判据只能比整行，而"整行一样、逐字不一样"
-        //    正是逐字功能最典型的失败模式（预览里散开了、成片里没有）。
-        //    ⚠️ 本仓已经栽过**四次**同形状的坑：`color` / `font_ratio` /
-        //       `scale` / `parts` 都曾漏在预览侧的导出里，而两端**各自都看不出来**。
-        //    空数组 = 这一条没有逐字效果（宿主走老路）。
-        "cells": item
-            .cells
-            .iter()
-            .map(|c| {
-                serde_json::json!({
-                    // 字符本身：对拍时**要能认出是哪一个字**，
-                    // 否则"第 3 个字"在两端可能指到不同的字上（零宽字符、
-                    // 组合记号的存在让"序号"与"字形"不是一一对应）。
-                    "ch": c.ch.to_string(),
-                    "offset_em": c.offset_em,
-                    "advance_em": c.advance_em,
-                    "scale": c.scale,
-                    "rotation_deg": c.rotation_deg,
-                    "offset_x_em": c.offset_x_em,
-                    "offset_y_em": c.offset_y_em,
-                })
-            })
-            .collect::<Vec<_>>(),
-    })
+/// 映射本体在 `host_api::text_frame_item_view!`（宏在调用方展开，因为
+/// `dhampir-host-protocol` 不许依赖 `dhampir-core`）—— wasm 与 worker 共用一份，
+/// 不再各写一份字段表。
+fn text_frame_item(item: &dhampir_core::overlay::TextItem) -> host_api::TextFrameItemView {
+    host_api::text_frame_item_view!(item)
 }
 
-/// `{…字幕条目的全部键, lane, enter, exit, travel_frames}` —— 与 CLI 的
-/// `cmd_subtitle`、`host_api::DanmakuItemView` 三处同一形状（逐字段同名）。
+/// 一条弹幕 → [`host_api::DanmakuFrameItemView`]（`text_frame.danmaku[]` 的每一项）。
 ///
-/// `lane`/`enter`/`exit` 一定要给：只比矩形的话，**泳道被分配错了**（两条换了位置）
-/// 在单帧里可能完全看不出来 —— 而那正是两端最容易漂的地方。
-///
-/// **这里复用 `text_item_json`（构造一个 `TextItem` 转过去）**，不再手拼第二遍：
-/// 上一版两边各手拼一份，于是字幕侧补键时弹幕侧不会跟着走 —— 这正是上面那四个键
-/// 漏掉的成因。**同一条形状不搞两份实现。**
-fn danmaku_item_json(item: &DanmakuTextItem) -> serde_json::Value {
-    let mut value = text_item_json(&dhampir_core::overlay::TextItem {
-        text: item.text.clone(),
-        rect: item.rect,
-        opacity: item.opacity,
-        dy_px: item.dy_px,
-        // ⚠️ **弹幕没有逐条的抖动**（`DanmakuTextItem` 上本来就没有这个字段）——
-        //    抖动是字幕那条路的东西（T4）。这里如实给 0，不是"忘了填"。
-        dx_px: 0.0,
-        color: item.color,
-        font_ratio: item.font_ratio,
-        // **轨道级样式跟着这一条走**（见 `DanmakuTextItem::track_style` 的长注释：
-        // 弹幕的轨道级字段曾经是**丢**的，T6 底衬那个 bug 就是这么来的）。
-        // 这里原样转交 —— 与真路径同一条口径，不另拼一份。
-        track_style: item.track_style.clone(),
-        // 弹幕不缩字（参照的弹幕没有缩字逻辑）；这里是从弹幕条目转出来的。
-        scale: 1.0,
-        // ⚠️ **弹幕没有逐条的形变**（`DanmakuTextItem` 上本来就没有这两个字段）——
-        //    倾斜/压扁是字幕那条路的东西。这里如实给 0 / 1，不是"忘了填"，
-        //    与上面 `dx_px: 0.0` 同一条理由。
-        rotation_deg: 0.0,
-        scale_y: 1.0,
-        // 弹幕没有 `.hl` 标记（参照的弹幕路径也不解析它）。
-        parts: Vec::new(),
-        cells: Vec::new(),
-    });
-    value["lane"] = serde_json::json!(item.lane);
-    value["enter"] = serde_json::json!(item.enter);
-    value["exit"] = serde_json::json!(item.exit);
-    // **逐条的滚动时长**：`rect` 是它的函数，两端要对账就得看得见它。
-    value["travel_frames"] = serde_json::json!(item.travel_frames);
-    value
+/// 弹幕的矩形是**这一帧**的滚动位置；`lane` / `enter` / `exit` / `travel_frames`
+/// 一定要给（只比矩形分不出泳道被分配错了）。弹幕不做横向抖动 / 逐字 / 高亮分段 /
+/// 缩放 —— 见 `host_api::danmaku_frame_item_view!`。
+fn danmaku_frame_item(item: &DanmakuTextItem) -> host_api::DanmakuFrameItemView {
+    host_api::danmaku_frame_item_view!(item)
 }
 
 /// `{color, outline, stroke_px, stroke_color}` —— 与 `host_api::TextStyleView`
@@ -3410,43 +3435,13 @@ fn text_style_view(style: &dhampir_core::overlay::TextStyle) -> host_api::TextSt
     }
 }
 
-/// `{color, outline, stroke_px, stroke_color, family, weight, shadow_*}` —— 与 CLI 的
-/// `--text-frame` **逐字段同名**。
+/// 一份 `TextStyle` → [`host_api::TextFrameStyleView`]（wasm 的 12 键画法）。
 ///
-/// # `family` / `weight` 为什么必须在这里给
-///
-/// 契约里 [`dhampir_core::overlay::TextStyle`] 早就有 `family`：它的文档写着
-/// **"宿主从你给的字体目录里按这个名字找，找不到要报出来（不是悄悄换一个字体画）"**。
-/// 但这条链以前**断在这里** —— 样式 JSON 不带它，于是浏览器侧的栅格化只能用一个
-/// 写死的 `sans-serif`，而**症状是"字体不对"**：字号对、位置对、颜色对，只有字形不对。
-///
-/// 权重同理：参照实现 的字幕是 `font-weight:700`、弹幕 600，而 canvas 不给权重时是 400
-/// —— 看起来像"字重不太一样"。
-///
-/// # 阴影那四个键为什么也要给
-///
-/// `web/engine.js` 的 `rasterizeLine(line, style)` 是**照着这份样式**画的：
-/// canvas 的 `shadowColor` / `shadowOffsetX/Y` / `shadowBlur` 就从这四个键来。
-/// 不给的话症状是"**成片有阴影、预览没有**" —— 与当年 `opacity` 没带给 JS 时
-/// （成片有淡入、预览一动不动）是同一类错，而那种错看起来像"渲染没做完"。
-fn text_style_json(style: &dhampir_core::overlay::TextStyle) -> serde_json::Value {
-    serde_json::json!({
-        "color": style.color,
-        "outline": style.outline,
-        "stroke_px": style.stroke_px,
-        "stroke_color": style.stroke_color,
-        // ⚠️ **外圈（白环）也要发给 JS**（2026-10-16）：宿主 `web/engine.js` 是**自己画字**的
-        //    （canvas 2D），它照着这份样式画。以前这两个键**根本没发** ⇒ 预览里画不出白环，
-        //    而 CLI 那条腿（ffmpeg 栅格化）照画 —— 用户看到的正是「成片有两层描边、预览只有一层」。
-        "outer_stroke_px": style.outer_stroke_px,
-        "outer_stroke_color": style.outer_stroke_color,
-        "family": style.family,
-        "weight": style.weight,
-        "shadow_color": style.shadow_color,
-        "shadow_dx_px": style.shadow_dx_px,
-        "shadow_dy_px": style.shadow_dy_px,
-        "shadow_blur_px": style.shadow_blur_px,
-    })
+/// `family` / `weight` / 外圈两键必须发给 JS（canvas 2D 自己画字），否则症状是
+/// 「字体不对」「成片有两层描边、预览只有一层」。映射本体在
+/// `host_api::text_frame_style_view!`（与 worker 共用）。
+fn text_frame_style(style: &dhampir_core::overlay::TextStyle) -> host_api::TextFrameStyleView {
+    host_api::text_frame_style_view!(style)
 }
 
 /// 这一行画出来看得见吗（有非空白字符）。
@@ -3476,17 +3471,18 @@ pub fn dhampir_project_set_subtitles(asset_id: String, text: String, format: Str
     let report = match parsed {
         Ok(report) => report,
         Err(error) => {
-            return host_api::to_json(&serde_json::json!({
-                "ok": false,
-                "asset": asset_id,
-                "cues": 0,
-                "skipped": 0,
-                "issues": [Issue::new(
-                    "subtitle_parse_failed",
-                    "assets",
-                    format!("{asset_id} 解析失败：{error}"),
-                )],
-            }));
+            let issue = Issue::new(
+                "subtitle_parse_failed",
+                "assets",
+                format!("{asset_id} 解析失败：{error}"),
+            );
+            return host_api::to_json(&host_api::SetSubtitlesResult {
+                ok: false,
+                asset: asset_id,
+                cues: 0,
+                skipped: 0,
+                issues: vec![issue],
+            });
         }
     };
     let cues = report.cues.len();
@@ -3505,13 +3501,13 @@ pub fn dhampir_project_set_subtitles(asset_id: String, text: String, format: Str
             host.invalidate_text_uploads();
         }
     });
-    host_api::to_json(&serde_json::json!({
-        "ok": true,
-        "asset": asset_id,
-        "cues": cues,
-        "skipped": skipped,
-        "issues": [],
-    }))
+    host_api::to_json(&host_api::SetSubtitlesResult {
+        ok: true,
+        asset: asset_id,
+        cues,
+        skipped,
+        issues: Vec::new(),
+    })
 }
 
 /// JS 把某一行的位图交给宿主。`index` 是 `dhampir_project_text_frame` 给的清单下标。
@@ -4227,8 +4223,8 @@ mod tests {
     ///   ⇒ 那条两端判定在 HEAD 上一直是红的（报"一端没有、另一端有"）。
     ///
     /// 与 `opacity` 当年没带给 JS（成片有淡入、预览一动不动）是同一类错：
-    /// **写好了没接上**。这里同时钉住**两份清单**（落点清单 `placement_json`
-    /// 与条目清单 `text_item_json`）—— 它们各自是 JS 的一个输入，缺哪个都不行。
+    /// **写好了没接上**。这里同时钉住**两份清单**（落点清单 `placement_view`
+    /// 与条目清单 `text_frame_item`）—— 它们各自是 JS 的一个输入，缺哪个都不行。
     #[wasm_bindgen_test]
     fn 两份清单都把逐条颜色与缩放带给_js() {
         let rect = NormalizedRect {
@@ -4254,7 +4250,7 @@ mod tests {
             scale: 0.75,
             style: TextStyle::default(),
         };
-        let placed = placement_json(&line);
+        let placed = serde_json::to_value(placement_view(&line)).expect("落点视图要能序列化");
         assert_eq!(
             placed["color"],
             serde_json::json!([1, 2, 3, 4]),
@@ -4281,7 +4277,7 @@ mod tests {
             rotation_deg: 0.0,
             scale_y: 1.0,
         };
-        let value = text_item_json(&item);
+        let value = serde_json::to_value(text_frame_item(&item)).expect("条目视图要能序列化");
         // 逐字段同名是**契约**，不是巧合：CLI 的 `cmd_subtitle` 发的是同一组键。
         for key in ["color", "font_ratio", "scale", "parts"] {
             assert!(value.get(key).is_some(), "条目清单缺 {key}：{value}");
@@ -4306,7 +4302,7 @@ mod tests {
             shadow_blur_px: 4.0,
             ..Default::default()
         };
-        let value = text_style_json(&style);
+        let value = serde_json::to_value(text_frame_style(&style)).expect("样式视图要能序列化");
         assert_eq!(value["shadow_color"], serde_json::json!([0, 0, 0, 102]));
         assert_eq!(value["shadow_dx_px"], serde_json::json!(3.0));
         assert_eq!(value["shadow_dy_px"], serde_json::json!(2.0));
@@ -4316,7 +4312,10 @@ mod tests {
         // 两端比对（`scripts/web-check.mjs` 的 `compareTextStyle`）把
         // 「键在、值是 null」与「键根本不在」当同一件事，于是**缺键会被判据放过**。
         // 要让"一端有一端无"能红，两边都必须有这几个键。
-        let plain = text_style_json(&dhampir_core::overlay::TextStyle::default());
+        let plain = serde_json::to_value(text_frame_style(
+            &dhampir_core::overlay::TextStyle::default(),
+        ))
+        .expect("样式视图要能序列化");
         for key in [
             "shadow_color",
             "shadow_dx_px",
@@ -4345,5 +4344,60 @@ mod tests {
         ] {
             assert!(plain.get(key).is_none(), "缺省时不该出现 {key}：{plain}");
         }
+    }
+
+    /// noop（成功但 doc 没变）不占一步、不涨 rev —— 契约 §2.2 原文「view、noop 不涨」。
+    ///
+    /// 不判这一下的症状是「撤销按钮要按两下」：栈顶压着一份与当前相同的快照，
+    /// 第一次撤销看起来没反应；命令日志也会把它记成 applied。
+    #[wasm_bindgen_test]
+    fn 空操作不涨_rev_也不压历史() {
+        open_fixture();
+        let before = doc();
+        let state: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(state["rev"], 0, "open 之后 rev 从 0 开始：{state}");
+
+        // timeline.move 把 c 移到它自己的起点（60）—— 成功，但 doc 一个字节都没变。
+        let noop: serde_json::Value = serde_json::from_str(&dhampir_command_apply(
+            "timeline.move",
+            r#"{"layer":"c","to":60}"#,
+            0,
+        ))
+        .expect("command 返回 JSON");
+        assert_eq!(noop["ok"], serde_json::Value::Bool(true), "{noop}");
+        assert_eq!(noop["rev"], 0, "noop 不许涨 rev：{noop}");
+        assert_eq!(
+            noop["history"]["canUndo"],
+            serde_json::Value::Bool(false),
+            "{noop}"
+        );
+        assert_eq!(doc(), before, "noop 不许改 doc");
+        let after: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(after["rev"], 0, "noop 之后 rev 还是 0：{after}");
+
+        // 旧的低层入口（dhampir_project_edit）同一条规则：空 batch 是 noop。
+        let empty = edit(r#"{"op":"batch","ops":[]}"#);
+        assert_eq!(empty["ok"], serde_json::Value::Bool(true), "{empty}");
+        assert_eq!(doc(), before);
+        let after_edit: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(after_edit["rev"], 0, "空 batch 不许涨 rev：{after_edit}");
+        assert_eq!(
+            after_edit["history"]["canUndo"],
+            serde_json::Value::Bool(false),
+            "{after_edit}"
+        );
+
+        // 反向：真的改了就必须涨 rev / 压一步（不然上面的断言可能只是永远不涨）。
+        let split: serde_json::Value = serde_json::from_str(&dhampir_command_apply(
+            "timeline.split",
+            r#"{"layer":"c","at":75}"#,
+            0,
+        ))
+        .expect("command");
+        assert_eq!(split["ok"], serde_json::Value::Bool(true), "{split}");
+        assert_eq!(split["rev"], 1, "{split}");
     }
 }
