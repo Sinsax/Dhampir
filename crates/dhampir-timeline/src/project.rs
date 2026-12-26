@@ -24,15 +24,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::layer::{
     AssetTimebases, LAYER_SCHEMA_VERSION, LAYER_SCHEMA_VERSION_V2, LAYER_SCHEMA_VERSION_V3,
-    TimelineV2, migrate_v2_to_v3, migrate_v3_to_v4, source_frame_at_rate,
-    validate_timeline_v2_with,
+    LAYER_SCHEMA_VERSION_V4, TimelineV2, migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5,
+    source_frame_at_rate, validate_timeline_v2_with,
 };
 use crate::schema::{
     EffectSpec, Frame, Issue, TRANSFORM_TARGETS, TimebaseDto, TrackKind, parse_effect_target,
 };
 
 /// 壳的版本。与契约版本**互相独立**：壳可以到 v3 而契约还在 v2。
-pub const PROJECT_SCHEMA_VERSION: u32 = 2;
+///
+/// v3：`Effect.params` 的值可以是数字 / 布尔 / 文本（`ParamValue`）；
+/// 同步 `timeline.schema` 4 → 5（见 `layer::migrate_v4_to_v5`）。
+pub const PROJECT_SCHEMA_VERSION: u32 = 3;
 
 /// 谁生成了这份工程。出问题时第一个要问的东西。
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -405,31 +408,44 @@ pub fn load_doc(text: &str) -> Result<ProjectDoc, String> {
         let mut doc: ProjectDoc =
             serde_json::from_value(value).map_err(|e| format!("工程文件字段不符：{e}"))?;
         let from = doc.timeline.schema;
-        // 迁移梯子：v2 -> v3 -> v4，一级一级走。
-        // 不能从 v2 直接跳到 v4 —— 中间那级的语义变化会被跳过。
+        // 迁移梯子：v2 -> v3 -> v4 -> v5，一级一级走。
+        // 不能从 v2 直接跳到 v5 —— 中间那级的语义变化会被跳过。
         if from == LAYER_SCHEMA_VERSION_V2 {
             doc.timeline = migrate_v2_to_v3(&doc.timeline);
         }
         if from == LAYER_SCHEMA_VERSION_V2 || from == LAYER_SCHEMA_VERSION_V3 {
             doc.timeline = migrate_v3_to_v4(&doc.timeline);
+        }
+        if matches!(
+            from,
+            LAYER_SCHEMA_VERSION_V2 | LAYER_SCHEMA_VERSION_V3 | LAYER_SCHEMA_VERSION_V4
+        ) {
+            doc.timeline = migrate_v4_to_v5(&doc.timeline);
             doc.migrated_from = Some(from);
         } else if from != LAYER_SCHEMA_VERSION {
             return Err(format!(
-                "工程文件里的时间线是 v{from}，本实现只认 v{LAYER_SCHEMA_VERSION_V2}、v{LAYER_SCHEMA_VERSION_V3} 与 v{LAYER_SCHEMA_VERSION}"
+                "工程文件里的时间线是 v{from}，本实现只认 v{LAYER_SCHEMA_VERSION_V2}、v{LAYER_SCHEMA_VERSION_V3}、v{LAYER_SCHEMA_VERSION_V4} 与 v{LAYER_SCHEMA_VERSION}"
             ));
         }
         return Ok(doc);
     }
 
-    // ---- 裸契约 v2 或 v3 ----
+    // ---- 裸契约 v2 / v3 / v4 ----
     let timeline: TimelineV2 =
-        serde_json::from_value(value).map_err(|e| format!("v2/v3 契约字段不符：{e}"))?;
+        serde_json::from_value(value).map_err(|e| format!("v2/v3/v4 契约字段不符：{e}"))?;
     let from = timeline.schema;
-    let needs_migration = from == LAYER_SCHEMA_VERSION_V2 || from == LAYER_SCHEMA_VERSION_V3;
+    let needs_migration = matches!(
+        from,
+        LAYER_SCHEMA_VERSION_V2 | LAYER_SCHEMA_VERSION_V3 | LAYER_SCHEMA_VERSION_V4
+    );
     let mut doc = if from == LAYER_SCHEMA_VERSION_V2 {
-        shell_from_timeline(migrate_v3_to_v4(&migrate_v2_to_v3(&timeline)))
+        shell_from_timeline(migrate_v4_to_v5(&migrate_v3_to_v4(&migrate_v2_to_v3(
+            &timeline,
+        ))))
     } else if from == LAYER_SCHEMA_VERSION_V3 {
-        shell_from_timeline(migrate_v3_to_v4(&timeline))
+        shell_from_timeline(migrate_v4_to_v5(&migrate_v3_to_v4(&timeline)))
+    } else if from == LAYER_SCHEMA_VERSION_V4 {
+        shell_from_timeline(migrate_v4_to_v5(&timeline))
     } else {
         shell_from_timeline(timeline)
     };
@@ -839,6 +855,47 @@ pub fn validate_project_doc_with(doc: &ProjectDoc, effects: &[EffectSpec]) -> Do
         }
     }
 
+    // ---- AssetRef 参数必须指向已有资产 ----
+    //
+    // 类型层只查「非空文本」（`edit::param_value_problem`）；「这个 id 在不在资产表里」
+    // 要整份文档才知道，所以放在这里。
+    for (track_index, track) in doc.timeline.tracks.iter().enumerate() {
+        for (layer_index, layer) in track.layers.iter().enumerate() {
+            for (list_name, list) in [
+                ("effects", &layer.effects),
+                ("backdrop_effects", &layer.backdrop_effects),
+            ] {
+                for (effect_index, effect) in list.iter().enumerate() {
+                    let Some(spec) = effects.iter().find(|spec| spec.kind == effect.kind) else {
+                        continue;
+                    };
+                    for (name, value) in &effect.params {
+                        let Some(param) = spec.param_spec(name) else {
+                            continue;
+                        };
+                        if param.ty != crate::schema::ParamType::AssetRef {
+                            continue;
+                        }
+                        if let Some(asset_id) = value.as_str() {
+                            if !asset_id.is_empty() && !index_of.contains_key(asset_id) {
+                                errors.push(Issue::new(
+                                    "effect_param_unknown_asset",
+                                    &format!(
+                                        "timeline.tracks[{track_index}].layers[{layer_index}].{list_name}[{effect_index}].params.{name}"
+                                    ),
+                                    format!(
+                                        "{} 的素材引用「{asset_id}」不在资产表里",
+                                        param.id
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- 关键帧的 target 必须指得到东西 ----
     //
     // **为什么这条必须有。** `target` 是一个自由字符串：写错了（`"rotatoin"`、
@@ -860,6 +917,20 @@ pub fn validate_project_doc_with(doc: &ProjectDoc, effects: &[EffectSpec]) -> Do
                         bad.code(),
                         &format!("{base}.keyframes[{key_index}].easing"),
                         bad.message(),
+                    ));
+                }
+                // 层内帧越界：关键帧 frame 是相对图层起点的偏移，必须落在 [0, duration)。
+                // 它在 SetKeyframes 里已单独拒绝；这里兜全部入口（载入旧工程、批量 op、
+                // 或将来别的写入路径）—— 越界键在求值时会被当成层外常量，静默改变画面。
+                let duration = layer.end.saturating_sub(layer.start);
+                if keyframe.frame < 0 || keyframe.frame >= duration {
+                    errors.push(Issue::new(
+                        "keyframe_out_of_clip",
+                        &format!("{base}.keyframes[{key_index}].frame"),
+                        format!(
+                            "关键帧在第 {} 帧（相对图层起点），而图层只有 {} 帧",
+                            keyframe.frame, duration
+                        ),
                     ));
                 }
                 let target = keyframe.target.as_str();
@@ -1074,7 +1145,9 @@ mod tests {
         // `effect.0.radisu` 看起来完全合理。
         let effect = crate::schema::Effect {
             kind: "gaussian_blur".to_string(),
-            params: [("radius".to_string(), 4.0)].into_iter().collect(),
+            params: [("radius".to_string(), crate::schema::ParamValue::from(4.0))]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
         let found = validate_codes(&doc_with_keyframes(&["effect.0.radisu"], vec![effect]));
@@ -1088,7 +1161,9 @@ mod tests {
     fn 指向真实存在的特效参数要放行() {
         let effect = crate::schema::Effect {
             kind: "gaussian_blur".to_string(),
-            params: [("radius".to_string(), 4.0)].into_iter().collect(),
+            params: [("radius".to_string(), crate::schema::ParamValue::from(4.0))]
+                .into_iter()
+                .collect(),
             ..Default::default()
         };
         let found = validate_codes(&doc_with_keyframes(&["effect.0.radius"], vec![effect]));
@@ -1172,7 +1247,9 @@ mod tests {
         let mut layer = layer_with("l1", 0, 30, None, 0);
         layer.effects = vec![crate::schema::Effect {
             kind: "gaussian_blur".to_string(),
-            params: [("radius".to_string(), 4.0)].into_iter().collect(),
+            params: [("radius".to_string(), crate::schema::ParamValue::from(4.0))]
+                .into_iter()
+                .collect(),
             ..Default::default()
         }];
         let d = doc(vec![], vec![layer]);

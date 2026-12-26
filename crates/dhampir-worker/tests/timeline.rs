@@ -12,7 +12,7 @@ use dhampir_core::gpu::NATIVE_BACKENDS;
 use dhampir_core::readback;
 use dhampir_core::render::{RenderSpace, SourceResolver, TimelineRenderer, synthetic_source_rgba8};
 use dhampir_core::timeline::layer::{MaskChannel, MaskSpec};
-use dhampir_core::timeline::schema::{Effect, Transform};
+use dhampir_core::timeline::schema::{Effect, ParamValue, Transform};
 use dhampir_core::wgpu;
 use dhampir_worker::baseline::open_leg;
 
@@ -37,7 +37,7 @@ impl SourceResolver for OneSource {
 
 fn blur_effect(radius: f32) -> Effect {
     let mut params = BTreeMap::new();
-    params.insert("radius".to_string(), radius);
+    params.insert("radius".to_string(), radius.into());
     Effect {
         kind: "gaussian_blur".to_string(),
         params,
@@ -479,7 +479,18 @@ fn 调整图层模糊下方而不影响上方() {
 fn color_mask_effect(kind: &str, params: &[(&str, f32)]) -> Effect {
     let mut map = BTreeMap::new();
     for (key, value) in params {
-        map.insert((*key).to_string(), *value);
+        // `overlay.shape` 已从数值升成枚举文本（solid / linear / radial）；
+        // 夹具仍用旧数值写，这里按同一套下标翻译，测试意图不变。
+        if *key == "shape" {
+            let name = match *value as i32 {
+                1 => "linear",
+                2 => "radial",
+                _ => "solid",
+            };
+            map.insert("shape".to_string(), ParamValue::Text(name.to_string()));
+            continue;
+        }
+        map.insert((*key).to_string(), (*value).into());
     }
     Effect {
         kind: kind.to_string(),
@@ -1879,7 +1890,10 @@ fn 背景滤镜只在层的矩形里生效_而且真的读了身后() {
         if backdrop {
             glass.backdrop_effects = vec![Effect {
                 kind: "gaussian_blur".to_string(),
-                params: std::collections::BTreeMap::from([("radius".to_string(), 8.0_f32)]),
+                params: std::collections::BTreeMap::from([(
+                    "radius".to_string(),
+                    ParamValue::from(8.0_f32),
+                )]),
                 ..Default::default()
             }];
         }
@@ -1988,7 +2002,10 @@ fn 乘性亮度保黑_与加性那条不是同一个函数() {
                         1.0,
                         vec![Effect {
                             kind: kind.to_string(),
-                            params: std::collections::BTreeMap::from([(name.to_string(), value)]),
+                            params: std::collections::BTreeMap::from([(
+                                name.to_string(),
+                                ParamValue::from(value),
+                            )]),
                             ..Default::default()
                         }],
                     )
@@ -2056,7 +2073,7 @@ fn 规范色相旋转与_yiq_那条明显不同() {
                             kind: kind.to_string(),
                             params: std::collections::BTreeMap::from([(
                                 "degrees".to_string(),
-                                degrees,
+                                ParamValue::from(degrees),
                             )]),
                             ..Default::default()
                         }],
@@ -2152,7 +2169,7 @@ fn 规范权重饱和度_与_rec709_那条几乎一样但本源不同() {
                             kind: kind.to_string(),
                             params: std::collections::BTreeMap::from([(
                                 "amount".to_string(),
-                                amount,
+                                ParamValue::from(amount),
                             )]),
                             ..Default::default()
                         }],

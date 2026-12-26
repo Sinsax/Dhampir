@@ -313,12 +313,18 @@ fn resolve_effects(element: &LayerV2, local_frame: Frame, duration: Frame) -> Ve
         return out;
     }
     // 2) 关键帧驱动的参数。
+    //
+    // 只有**数值型**参数能被关键帧驱动（`animatable` 只对 Float/Int 为真，
+    // 校验层也拦 Bool/Enum 的 target）。非数值参数原样跳过 —— 它们没有可插值的曲线。
     for (index, effect) in out.iter_mut().enumerate() {
         for (param, value) in effect.params.iter_mut() {
+            let crate::timeline::schema::ParamValue::Number(base) = value else {
+                continue;
+            };
             let target = format!("effect.{index}.{param}");
             // 只挑**这个** target 的键。用它自己当前的值当 fallback，
             // 于是"没有键驱动这个参数"与"键算出来就是原值"是同一个结果。
-            *value = crate::timeline::curve::channel_from(*value, keys, &target, local_frame);
+            *base = crate::timeline::curve::channel_from(*base, keys, &target, local_frame);
         }
     }
     out
@@ -1025,7 +1031,12 @@ mod tests {
             }),
             effects: vec![Effect {
                 kind: "gaussian_blur".to_string(),
-                params: [("radius".to_string(), 0.0)].into_iter().collect(),
+                params: [(
+                    "radius".to_string(),
+                    dhampir_timeline::schema::ParamValue::from(0.0),
+                )]
+                .into_iter()
+                .collect(),
                 window: dhampir_timeline::schema::Window::Always,
                 opacity: 1.0,
             }],
@@ -1046,14 +1057,16 @@ mod tests {
             ],
         };
         let timeline = one_layer_v2(layer);
-        let radius = evaluate_v2(&timeline, 5).layers[0].effects[0].params["radius"];
+        let radius = evaluate_v2(&timeline, 5).layers[0].effects[0].params["radius"]
+            .as_f32()
+            .expect("数值");
         assert!(
             (radius - 4.0).abs() < 1e-5,
             "半径应当在第 5 帧到中点，实得 {radius}"
         );
         assert_eq!(
-            evaluate_v2(&timeline, 99).layers[0].effects[0].params["radius"],
-            8.0,
+            evaluate_v2(&timeline, 99).layers[0].effects[0].params["radius"].as_f32(),
+            Some(8.0),
             "到位后停住"
         );
     }

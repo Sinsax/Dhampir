@@ -348,8 +348,7 @@
           "description": "参数用 BTreeMap：同一份工程序列化出来必须**逐字节相同**，HashMap 做不到这点。",
           "type": "object",
           "additionalProperties": {
-            "type": "number",
-            "format": "float"
+            "$ref": "#/$defs/ParamValue"
           },
           "default": {}
         },
@@ -691,6 +690,21 @@
       "required": [
         "ratio",
         "color"
+      ]
+    },
+    "ParamValue": {
+      "description": "一个特效参数的值（`ParamValue` 升级：参数不再只能是 f32）。\n\n`#[serde(untagged)]`：JSON 数字 → `Number`、布尔 → `Bool`、字符串 → `Text`。\n数值参数保持 `Number`，所以既有工程（`{\"radius\": 4}`）逐字节语义不变；\n`Bool` / `Text`（Enum / Color / AssetRef 都落在 `Text`）供 `ParamType` 的其余变体使用。",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "float"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        }
       ]
     },
     "PerCharSpec": {

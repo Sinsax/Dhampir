@@ -28,6 +28,20 @@ fn main() {
     let text = match what {
         "--doc" => pretty(schemars::schema_for!(dhampir_timeline::project::ProjectDoc)),
         "--timeline" => pretty(schemars::schema_for!(dhampir_timeline::layer::TimelineV2)),
+        "--effects" => {
+            let schema = dhampir_timeline::commands::editor_schema_json();
+            pretty(serde_json::json!({
+                "$comment": "由 emit_schema --effects 生成；上游是 dhampir-effects::REGISTRY（唯一注册表）。",
+                "title": "dhampir effects",
+                "kinds": dhampir_effects::kinds(),
+                "effects": schema["effects"],
+            }))
+        }
+        "--commands" => pretty(serde_json::json!({
+            "$comment": "由 emit_schema --commands 生成；上游是 dhampir-timeline::commands::command_specs()。",
+            "title": "dhampir commands",
+            "commands": dhampir_timeline::commands::command_specs(),
+        })),
         "--all" => {
             let bundle = serde_json::json!({
                 "note": "dhampir 契约的两种形态。写入一律写 ProjectDoc。",
@@ -39,7 +53,7 @@ fn main() {
         }
         other => {
             eprintln!("不认识的选项：{other}");
-            eprintln!("用法：emit_schema [--doc|--timeline|--all]");
+            eprintln!("用法：emit_schema [--doc|--timeline|--effects|--commands|--all]");
             std::process::exit(2);
         }
     };

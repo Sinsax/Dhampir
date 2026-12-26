@@ -61,7 +61,7 @@ if (has('--help') || has('-h')) { console.log(USAGE); process.exit(0); }
 /** 一帧工程：一条视频层（`0..end`）+ 可选的调整层（同一条特效，窗口 30..126）。 */
 export function buildDoc({ effects = null, end = 480, size = 1920, hints = null } = {}) {
   return {
-    project_schema: 2,
+    project_schema: 3,
     generator: { app: 'dhampir', version: '0.0.1' },
     meta: { title: 'handoff-probe', created_at: null, modified_at: null },
     assets: [{
@@ -365,7 +365,7 @@ function probeUpscale(cli) {
 // 这是**独立**判据：不复用实现方的用例，自己在像素上验"阴影真的画了、落在偏移处、是模糊的"。
 // 契约里还没有那几个字段时**明确跳过** —— 跳过不是通过，也不是失败（免得给实现方一个假红）。
 function probeShadow(cli) {
-  const schemaPath = join(REPO, 'schema', 'timeline-v4.schema.json');
+  const schemaPath = join(REPO, 'schema', 'timeline-v5.schema.json');
   const hasFields = readFileSync(schemaPath, 'utf8').includes('shadow_color');
   if (!hasFields) {
     console.log('  · 契约里还没有 `shadow_*` 字段（设计见 plan/text-shadow-design.md）—— **跳过**，这不等于通过');

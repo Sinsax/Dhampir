@@ -4,9 +4,10 @@
 //! `ElementTypeSpec.props` 与 `EffectSpec.params` 共用同一张 `ParamSpec` 表 ——
 //! 属性面板只按它生成控件，**没有按 kind 手写的 Vue 表单**。
 //!
-//! 首批四种：video | image | audio | adjustment。`element_kind` 是纯函数，
-//! 从现有 `Layer` 形状推出类型（不给文档加业务字段）：
-//! - 有 source → 按 asset.kind 映射（video / audio / image；subtitle 暂无注册项）；
+//! 六种：video | image | audio | adjustment | subtitle | danmaku。
+//! `element_kind` 是纯函数，从现有 `Layer` / 轨道形状推出类型（不给文档加业务字段）：
+//! - 轨道是 subtitle / danmaku → subtitle / danmaku（轨道级样式，元素级剪辑不可用）；
+//! - 有 source → 按 asset.kind 映射（video / audio / image）；
 //! - 无 source、有 effects → adjustment；
 //! - 都没有 → None（占位层没有属性面板）。
 
@@ -62,6 +63,8 @@ const fn anim(
         group,
         animatable: true,
         unit,
+        options: &[],
+        default_text: "",
     }
 }
 
@@ -87,6 +90,8 @@ const fn fixed(
         group,
         animatable: false,
         unit,
+        options: &[],
+        default_text: "",
     }
 }
 
@@ -126,7 +131,117 @@ const GAIN: ParamSpec = ParamSpec {
     group: "音频",
     animatable: false,
     unit: None,
+    options: &[],
+    default_text: "",
 };
+
+/// 轨道级样式字段（subtitle / danmaku）：不可动画、不走 `TRANSFORM_TARGETS`。
+const fn style_float(
+    id: &'static str,
+    label: &'static str,
+    min: f32,
+    max: f32,
+    default: f32,
+    step: f32,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Float,
+        min: Some(min),
+        max: Some(max),
+        default,
+        step,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: "",
+    }
+}
+
+const fn style_int(
+    id: &'static str,
+    label: &'static str,
+    min: f32,
+    max: f32,
+    default: f32,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Int,
+        min: Some(min),
+        max: Some(max),
+        default,
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: "",
+    }
+}
+
+const SUBTITLE_FONT_RATIO: ParamSpec =
+    style_float("font_ratio", "字号比例", 0.01, 0.3, 0.0667, 0.001, "字幕");
+const SUBTITLE_BOTTOM_MARGIN: ParamSpec =
+    style_float("bottom_margin", "底边距", 0.0, 1.0, 0.1111, 0.001, "字幕");
+const SUBTITLE_COLOR: ParamSpec =
+    dhampir_effects::color_param("color", "文字颜色", "#dcbda0", "字幕");
+const SUBTITLE_OUTLINE: ParamSpec = dhampir_effects::bool_param("outline", "描边", true, "字幕");
+const SUBTITLE_STROKE_RATIO: ParamSpec = style_float(
+    "stroke_ratio",
+    "描边宽度",
+    0.0,
+    0.05,
+    0.0056,
+    0.0005,
+    "字幕",
+);
+const SUBTITLE_STROKE_COLOR: ParamSpec =
+    dhampir_effects::color_param("stroke_color", "描边颜色", "#403c3b", "字幕");
+const SUBTITLE_FONT_WEIGHT: ParamSpec =
+    style_int("font_weight", "字重", 100.0, 900.0, 400.0, "字体");
+const SUBTITLE_FONT_FAMILY: ParamSpec =
+    dhampir_effects::text_param("font_family", "字体族", "", "字体");
+
+const DANMAKU_LANES: ParamSpec = style_int("lanes", "泳道数", 1.0, 32.0, 8.0, "弹幕");
+const DANMAKU_FONT_RATIO: ParamSpec =
+    style_float("font_ratio", "字号比例", 0.01, 0.2, 0.04, 0.001, "弹幕");
+const DANMAKU_OPACITY: ParamSpec = style_float("opacity", "不透明度", 0.0, 1.0, 0.9, 0.01, "弹幕");
+const DANMAKU_COLOR: ParamSpec =
+    dhampir_effects::color_param("color", "文字颜色", "#ffffff", "弹幕");
+const DANMAKU_OUTLINE: ParamSpec = dhampir_effects::bool_param("outline", "描边", true, "弹幕");
+const DANMAKU_STROKE_RATIO: ParamSpec =
+    style_float("stroke_ratio", "描边宽度", 0.0, 0.05, 0.0, 0.0005, "弹幕");
+const DANMAKU_FONT_WEIGHT: ParamSpec =
+    style_int("font_weight", "字重", 100.0, 900.0, 400.0, "字体");
+const DANMAKU_FONT_FAMILY: ParamSpec =
+    dhampir_effects::text_param("font_family", "字体族", "", "字体");
+
+const SUBTITLE_PROPS: &[ParamSpec] = &[
+    SUBTITLE_FONT_RATIO,
+    SUBTITLE_BOTTOM_MARGIN,
+    SUBTITLE_COLOR,
+    SUBTITLE_OUTLINE,
+    SUBTITLE_STROKE_RATIO,
+    SUBTITLE_STROKE_COLOR,
+    SUBTITLE_FONT_WEIGHT,
+    SUBTITLE_FONT_FAMILY,
+];
+const DANMAKU_PROPS: &[ParamSpec] = &[
+    DANMAKU_LANES,
+    DANMAKU_FONT_RATIO,
+    DANMAKU_OPACITY,
+    DANMAKU_COLOR,
+    DANMAKU_OUTLINE,
+    DANMAKU_STROKE_RATIO,
+    DANMAKU_FONT_WEIGHT,
+    DANMAKU_FONT_FAMILY,
+];
 
 const VIDEO_PROPS: &[ParamSpec] = &[OPACITY, X, Y, SCALE, ROTATION, CORNER_RADIUS];
 const IMAGE_PROPS: &[ParamSpec] = &[OPACITY, X, Y, SCALE, ROTATION, CORNER_RADIUS];
@@ -142,6 +257,17 @@ const CAP_FULL: ElementCapabilities = ElementCapabilities {
     slide: true,
     keyframe: true,
     effects: true,
+};
+/// 轨道级样式元素（字幕 / 弹幕）：层跟着整条轨，不参与元素级剪辑。
+const CAP_TRACK_STYLE: ElementCapabilities = ElementCapabilities {
+    trim: false,
+    split: false,
+    ripple: false,
+    roll: false,
+    slip: false,
+    slide: false,
+    keyframe: false,
+    effects: false,
 };
 const CAP_AUDIO: ElementCapabilities = ElementCapabilities {
     trim: true,
@@ -192,6 +318,24 @@ pub const ELEMENT_TYPES: &[ElementTypeSpec] = &[
         default_duration: None,
         icon: "sliders",
     },
+    ElementTypeSpec {
+        kind: "subtitle",
+        label: "字幕轨",
+        track_kinds: &[TrackKind::Subtitle],
+        props: SUBTITLE_PROPS,
+        capabilities: CAP_TRACK_STYLE,
+        default_duration: None,
+        icon: "caption",
+    },
+    ElementTypeSpec {
+        kind: "danmaku",
+        label: "弹幕轨",
+        track_kinds: &[TrackKind::Danmaku],
+        props: DANMAKU_PROPS,
+        capabilities: CAP_TRACK_STYLE,
+        default_duration: None,
+        icon: "danmaku",
+    },
 ];
 
 /// 按 kind 查元素类型声明。
@@ -203,6 +347,19 @@ pub fn element_type(kind: &str) -> Option<&'static ElementTypeSpec> {
 ///
 /// 有 source → 按 asset.kind；无 source 有 effects → adjustment；其余 → None。
 pub fn element_kind(layer: &Layer, doc: &ProjectDoc) -> Option<&'static str> {
+    // 字幕 / 弹幕是**轨道级样式**：两者素材都是 subtitle，只能靠所在轨的种类区分。
+    if let Some(track) = doc.timeline.tracks.iter().find(|track| {
+        track
+            .layers
+            .iter()
+            .any(|candidate| candidate.id == layer.id)
+    }) {
+        match track.kind {
+            TrackKind::Subtitle => return Some("subtitle"),
+            TrackKind::Danmaku => return Some("danmaku"),
+            TrackKind::Video | TrackKind::Audio => {}
+        }
+    }
     if let Some(source) = &layer.source {
         let asset = doc
             .assets
@@ -339,6 +496,60 @@ mod tests {
     }
 
     #[test]
+    fn 字幕与弹幕层按轨道种类推出各自类型() {
+        let mut doc = doc_with(
+            vec![asset("s", AssetKind::Subtitle)],
+            vec![layer("sub-layer", Some("s"))],
+        );
+        doc.timeline.tracks = vec![
+            TrackV2 {
+                id: "v".to_string(),
+                kind: TrackKind::Video,
+                layers: Vec::new(),
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
+            },
+            TrackV2 {
+                id: "sub".to_string(),
+                kind: TrackKind::Subtitle,
+                layers: vec![layer("sub-layer", Some("s"))],
+                subtitle: Some(Default::default()),
+                danmaku: None,
+                gain: 1.0,
+            },
+            TrackV2 {
+                id: "dm".to_string(),
+                kind: TrackKind::Danmaku,
+                layers: vec![layer("dm-layer", Some("s"))],
+                subtitle: None,
+                danmaku: Some(Default::default()),
+                gain: 1.0,
+            },
+        ];
+        assert_eq!(
+            element_kind(&doc.timeline.tracks[1].layers[0], &doc),
+            Some("subtitle")
+        );
+        assert_eq!(
+            element_kind(&doc.timeline.tracks[2].layers[0], &doc),
+            Some("danmaku")
+        );
+        assert!(
+            !element_type("subtitle")
+                .expect("subtitle 已登记")
+                .capabilities
+                .trim
+        );
+        assert!(
+            !element_type("danmaku")
+                .expect("danmaku 已登记")
+                .capabilities
+                .split
+        );
+    }
+
+    #[test]
     fn 元素类型属性表与可动画集合自洽() {
         for spec in ELEMENT_TYPES {
             assert!(!spec.label.is_empty(), "{} 没有 label", spec.kind);
@@ -346,8 +557,22 @@ mod tests {
             let mut ids = std::collections::BTreeSet::new();
             for prop in spec.props {
                 assert!(ids.insert(prop.id), "{}.{} 重复", spec.kind, prop.id);
-                assert!(prop.is_numeric(), "{}.{} 不是数值型", spec.kind, prop.id);
                 assert!(prop.step > 0.0, "{}.{} 的 step <= 0", spec.kind, prop.id);
+                if prop.is_numeric() {
+                    assert!(
+                        prop.min.map_or(true, |min| min <= prop.default)
+                            && prop.max.map_or(true, |max| prop.default <= max),
+                        "{}.{} 的 default 不在范围内",
+                        spec.kind,
+                        prop.id
+                    );
+                } else {
+                    assert!(
+                        !prop.animatable,
+                        "{}.{} 非数值却标了 animatable",
+                        spec.kind, prop.id
+                    );
+                }
                 if prop.animatable {
                     assert!(
                         crate::schema::TRANSFORM_TARGETS.contains(&prop.id),

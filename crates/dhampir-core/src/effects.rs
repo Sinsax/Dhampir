@@ -86,7 +86,10 @@ mod tests {
             loop_source: false,
             effects: vec![Effect {
                 kind: "gaussian_blur".to_string(),
-                params: BTreeMap::from([("radius".to_string(), 8.0)]),
+                params: BTreeMap::from([(
+                    "radius".to_string(),
+                    dhampir_timeline::schema::ParamValue::from(8.0),
+                )]),
                 window: dhampir_timeline::schema::Window::Always,
                 opacity: 1.0,
             }],
@@ -117,9 +120,10 @@ mod tests {
             .max
             .expect("radius 应当有上界")
             + 1.0;
-        bad.tracks[0].layers[0].effects[0]
-            .params
-            .insert("radius".to_string(), over);
+        bad.tracks[0].layers[0].effects[0].params.insert(
+            "radius".to_string(),
+            dhampir_timeline::schema::ParamValue::from(over),
+        );
         let issues = validate_timeline_v2(&bad);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "effect_param_out_of_range");

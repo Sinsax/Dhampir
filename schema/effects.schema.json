@@ -1,0 +1,688 @@
+{
+  "$comment": "由 emit_schema --effects 生成；上游是 dhampir-effects::REGISTRY（唯一注册表）。",
+  "effects": [
+    {
+      "kind": "gaussian_blur",
+      "menu_group": "模糊",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "模糊",
+          "id": "radius",
+          "label": "模糊半径",
+          "max": 16.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.5,
+          "type": "float",
+          "unit": "px"
+        }
+      ],
+      "pipeline": "SeparableBlur",
+      "space": "Document",
+      "title": "高斯模糊",
+      "window_default": {
+        "attack": 2,
+        "hold": 3,
+        "release": 5
+      }
+    },
+    {
+      "kind": "brightness",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "色彩",
+          "id": "amount",
+          "label": "亮度",
+          "max": 1.0,
+          "min": -1.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "亮度（加性）",
+      "window_default": null
+    },
+    {
+      "kind": "brightness_multiply",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "色彩",
+          "id": "factor",
+          "label": "亮度倍率",
+          "max": 8.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.05000000074505806,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "亮度（乘性）",
+      "window_default": null
+    },
+    {
+      "kind": "contrast",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "色彩",
+          "id": "amount",
+          "label": "对比度",
+          "max": 4.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.05000000074505806,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "对比度",
+      "window_default": null
+    },
+    {
+      "kind": "saturation",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "色彩",
+          "id": "amount",
+          "label": "饱和度",
+          "max": 4.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.05000000074505806,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "饱和度",
+      "window_default": null
+    },
+    {
+      "kind": "hue",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "色彩",
+          "id": "degrees",
+          "label": "色相",
+          "max": 180.0,
+          "min": -180.0,
+          "options": [],
+          "step": 1.0,
+          "type": "float",
+          "unit": "°"
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "色相旋转",
+      "window_default": null
+    },
+    {
+      "kind": "hue_rotate_css",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "色彩",
+          "id": "degrees",
+          "label": "色相",
+          "max": 360.0,
+          "min": -360.0,
+          "options": [],
+          "step": 1.0,
+          "type": "float",
+          "unit": "°"
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "色相旋转（CSS）",
+      "window_default": null
+    },
+    {
+      "kind": "saturation_css",
+      "menu_group": "色彩调整",
+      "params": [
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "色彩",
+          "id": "amount",
+          "label": "饱和度",
+          "max": 4.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.05000000074505806,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorAdjust",
+      "space": "Source",
+      "title": "饱和度（CSS）",
+      "window_default": null
+    },
+    {
+      "kind": "flash",
+      "menu_group": "色罩",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.5,
+          "group": "色罩",
+          "id": "amount",
+          "label": "强度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "颜色",
+          "id": "r",
+          "label": "红",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "颜色",
+          "id": "g",
+          "label": "绿",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "颜色",
+          "id": "b",
+          "label": "蓝",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorMask",
+      "space": "Source",
+      "title": "闪白",
+      "window_default": {
+        "attack": 1,
+        "hold": 1,
+        "release": 4
+      }
+    },
+    {
+      "kind": "vignette",
+      "menu_group": "色罩",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.5,
+          "group": "色罩",
+          "id": "amount",
+          "label": "强度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.699999988079071,
+          "group": "形状",
+          "id": "radius",
+          "label": "半径",
+          "max": 2.0,
+          "min": 0.10000000149011612,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.3499999940395355,
+          "group": "形状",
+          "id": "softness",
+          "label": "柔和度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorMask",
+      "space": "Document",
+      "title": "暗角",
+      "window_default": {
+        "attack": 2,
+        "hold": 4,
+        "release": 6
+      }
+    },
+    {
+      "kind": "noise",
+      "menu_group": "色罩",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.5,
+          "group": "色罩",
+          "id": "amount",
+          "label": "强度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": false,
+          "default": 0.0,
+          "group": "形状",
+          "id": "seed",
+          "label": "种子",
+          "max": 4096.0,
+          "min": 0.0,
+          "options": [],
+          "step": 1.0,
+          "type": "int",
+          "unit": null
+        }
+      ],
+      "pipeline": "ColorMask",
+      "space": "Source",
+      "title": "噪点",
+      "window_default": {
+        "attack": 1,
+        "hold": 4,
+        "release": 4
+      }
+    },
+    {
+      "kind": "overlay",
+      "menu_group": "色罩",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.5,
+          "group": "色罩",
+          "id": "amount",
+          "label": "强度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "r",
+          "label": "红",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "g",
+          "label": "绿",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "b",
+          "label": "蓝",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "r2",
+          "label": "渐变红",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "g2",
+          "label": "渐变绿",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "颜色",
+          "id": "b2",
+          "label": "渐变蓝",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": false,
+          "default": "solid",
+          "group": "形状",
+          "id": "shape",
+          "label": "形状",
+          "max": null,
+          "min": null,
+          "options": [
+            "solid",
+            "linear",
+            "radial"
+          ],
+          "step": 1.0,
+          "type": "enum",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "group": "形状",
+          "id": "angle",
+          "label": "角度",
+          "max": 360.0,
+          "min": 0.0,
+          "options": [],
+          "step": 1.0,
+          "type": "float",
+          "unit": "°"
+        }
+      ],
+      "pipeline": "ColorMask",
+      "space": "Document",
+      "title": "覆盖层",
+      "window_default": null
+    },
+    {
+      "kind": "shake",
+      "menu_group": "变形",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.05000000074505806,
+          "group": "变形",
+          "id": "amount",
+          "label": "幅度",
+          "max": 0.20000000298023224,
+          "min": 0.0,
+          "options": [],
+          "step": 0.004999999888241291,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 10.0,
+          "group": "变形",
+          "id": "frequency",
+          "label": "频率",
+          "max": 60.0,
+          "min": 1.0,
+          "options": [],
+          "step": 0.5,
+          "type": "float",
+          "unit": "Hz"
+        },
+        {
+          "animatable": false,
+          "default": 0.0,
+          "group": "形状",
+          "id": "seed",
+          "label": "种子",
+          "max": 4096.0,
+          "min": 0.0,
+          "options": [],
+          "step": 1.0,
+          "type": "int",
+          "unit": null
+        }
+      ],
+      "pipeline": "Warp",
+      "space": "Document",
+      "title": "抖动",
+      "window_default": {
+        "attack": 1,
+        "hold": 4,
+        "release": 4
+      }
+    },
+    {
+      "kind": "zoom_bounce",
+      "menu_group": "变形",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.20000000298023224,
+          "group": "变形",
+          "id": "amount",
+          "label": "幅度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 2.0,
+          "group": "变形",
+          "id": "frequency",
+          "label": "频率",
+          "max": 30.0,
+          "min": 0.5,
+          "options": [],
+          "step": 0.5,
+          "type": "float",
+          "unit": "Hz"
+        }
+      ],
+      "pipeline": "Warp",
+      "space": "Document",
+      "title": "缩放弹跳",
+      "window_default": {
+        "attack": 2,
+        "hold": 4,
+        "release": 6
+      }
+    },
+    {
+      "kind": "pulse",
+      "menu_group": "变形",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.20000000298023224,
+          "group": "变形",
+          "id": "amount",
+          "label": "幅度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "group": "变形",
+          "id": "frequency",
+          "label": "频率",
+          "max": 30.0,
+          "min": 0.5,
+          "options": [],
+          "step": 0.5,
+          "type": "float",
+          "unit": "Hz"
+        }
+      ],
+      "pipeline": "Warp",
+      "space": "Document",
+      "title": "脉冲",
+      "window_default": {
+        "attack": 3,
+        "hold": 4,
+        "release": 5
+      }
+    },
+    {
+      "kind": "split",
+      "menu_group": "变形",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.20000000298023224,
+          "group": "变形",
+          "id": "offset",
+          "label": "间距",
+          "max": 0.5,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        },
+        {
+          "animatable": true,
+          "default": 10.0,
+          "group": "变形",
+          "id": "skew",
+          "label": "倾斜",
+          "max": 45.0,
+          "min": -45.0,
+          "options": [],
+          "step": 1.0,
+          "type": "float",
+          "unit": "°"
+        },
+        {
+          "animatable": true,
+          "default": 0.5,
+          "group": "变形",
+          "id": "amount",
+          "label": "强度",
+          "max": 1.0,
+          "min": 0.0,
+          "options": [],
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": null
+        }
+      ],
+      "pipeline": "Warp",
+      "space": "Document",
+      "title": "分屏",
+      "window_default": {
+        "attack": 1,
+        "hold": 4,
+        "release": 4
+      }
+    }
+  ],
+  "kinds": [
+    "brightness",
+    "brightness_multiply",
+    "contrast",
+    "flash",
+    "gaussian_blur",
+    "hue",
+    "hue_rotate_css",
+    "noise",
+    "overlay",
+    "pulse",
+    "saturation",
+    "saturation_css",
+    "shake",
+    "split",
+    "vignette",
+    "zoom_bounce"
+  ],
+  "title": "dhampir effects"
+}

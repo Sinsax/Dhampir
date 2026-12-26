@@ -54,8 +54,8 @@ export function judgeContract(doc, report) {
   const problems = [];
   const timeline = doc.timeline === undefined ? {} : doc.timeline;
 
-  if (timeline.schema !== 4) {
-    problems.push('timeline.schema 应当是 4（当前 LAYER_SCHEMA_VERSION），得到 ' + String(timeline.schema));
+  if (timeline.schema !== 5) {
+    problems.push('timeline.schema 应当是 5（当前 LAYER_SCHEMA_VERSION），得到 ' + String(timeline.schema));
   }
   if (timeline.timebase === undefined || !(timeline.timebase.num > 0) || !(timeline.timebase.den > 0)) {
     problems.push('timeline.timebase 必须是正有理数');

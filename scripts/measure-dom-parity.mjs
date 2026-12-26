@@ -491,12 +491,12 @@ function solidRgba(width, height, color) {
 
 function baseDoc(size, background) {
   return {
-    project_schema: 2,
+    project_schema: 3,
     generator: { app: 'measure-dom-parity', version: '0.0.1' },
     meta: { title: 'DOM 差异量测', created_at: null, modified_at: null },
     render_hints: { width: size[0], height: size[1], background: background, format: 'png' },
     assets: [],
-    timeline: { schema: 4, timebase: { num: 30, den: 1 }, markers: [], tracks: [{ id: 'v1', kind: 'video', layers: [] }] },
+    timeline: { schema: 5, timebase: { num: 30, den: 1 }, markers: [], tracks: [{ id: 'v1', kind: 'video', layers: [] }] },
   };
 }
 

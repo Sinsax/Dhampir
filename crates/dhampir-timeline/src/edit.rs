@@ -237,6 +237,20 @@ pub fn insert_reference(doc: &ProjectDoc, request: &InsertRequest) -> EditOutcom
     outcome
 }
 
+/// 层内关键帧重映射：`shift` 是「新局部帧 = 旧局部帧 + shift」的平移量；
+/// 只保留落在 `[0, duration)` 里的键，返回被丢弃的键数。
+///
+/// 局部帧是相对图层起点的：trim 入点 / roll / slide 会把图层起点（与内容基准）挪走，
+/// 不重映射的话关键帧就会贴在错误的画面上，或落到层外被校验拒绝。
+fn remap_layer_keyframes(layer: &mut Layer, duration: Frame, shift: Frame) -> usize {
+    let before = layer.keyframes.len();
+    layer.keyframes.retain_mut(|key| {
+        key.frame = key.frame.saturating_add(shift);
+        key.frame >= 0 && key.frame < duration
+    });
+    before - layer.keyframes.len()
+}
+
 /// 修剪一个元素的边缘。
 pub fn trim(doc: &ProjectDoc, layer_id: &str, edge: TrimEdge, to_frame: Frame) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
@@ -277,9 +291,13 @@ pub fn trim(doc: &ProjectDoc, layer_id: &str, edge: TrimEdge, to_frame: Frame) -
         _ => None,
     };
     let layer = &mut candidate.timeline.tracks[track_index].layers[layer_index];
-    match edge {
+    // 关键帧是层内帧：入点修剪把起点推进 delta，内容基准随之左移 delta；
+    // 出点修剪只缩时长，落在新时长外的键丢弃。
+    let dropped = match edge {
         TrimEdge::Out => {
             layer.end = to_frame;
+            let duration = layer.end - layer.start;
+            remap_layer_keyframes(layer, duration, 0)
         }
         TrimEdge::In => {
             if let Some(value) = advanced {
@@ -287,12 +305,20 @@ pub fn trim(doc: &ProjectDoc, layer_id: &str, edge: TrimEdge, to_frame: Frame) -
                     target.source_in = value;
                 }
             }
+            let delta = to_frame.saturating_sub(layer.start);
             layer.start = to_frame;
+            let duration = layer.end.saturating_sub(layer.start);
+            remap_layer_keyframes(layer, duration, delta.saturating_neg())
         }
-    }
+    };
     let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("修剪元素 {layer_id} 到 {to_frame}");
+        if dropped > 0 {
+            outcome
+                .summary
+                .push_str(&format!("（丢弃 {dropped} 个越界关键帧）"));
+        }
     }
     outcome
 }
@@ -727,8 +753,8 @@ fn previous_layer_index(track: &TrackV2, layer_index: usize) -> Option<usize> {
 /// 平移后出现重叠 / 负帧 / 越出素材范围时，候选过不了 [`commit`] 的校验，
 /// 原样的 doc 连同问题清单一起返回（不留半改状态）。
 ///
-/// 关键帧 / 标记 / 转场时长都是**相对层起点**的，本操作不重映射它们
-/// （与 [`trim`] 的既有规则一致）；缩短后若相对标记落到层外，校验会拒绝。
+/// 关键帧是**相对层起点**的：入点修剪按被推进的 delta 把键左移（出点只缩时长），
+/// 超出新时长的键丢弃并在 summary 里报数量；标记 / 转场时长不重映射。
 pub fn ripple_trim(
     doc: &ProjectDoc,
     layer_id: &str,
@@ -803,10 +829,28 @@ pub fn ripple_trim(
         }
     }
 
+    // 关键帧是层内帧：被修剪的那一层按内容基准左移（入点修剪推进了 delta），
+    // 出点修剪只缩时长；同轨后续层整层平移、局部帧不变。
+    let dropped = {
+        let layer = &mut candidate.timeline.tracks[track_index].layers[layer_index];
+        let duration = layer.end.saturating_sub(layer.start);
+        let key_shift = if edge == TrimEdge::In {
+            to_frame.saturating_sub(original.start).saturating_neg()
+        } else {
+            0
+        };
+        remap_layer_keyframes(layer, duration, key_shift)
+    };
+
     let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary =
             format!("波纹修剪元素 {layer_id} 到 {to_frame}（同轨后续元素平移 {shift} 帧）");
+        if dropped > 0 {
+            outcome
+                .summary
+                .push_str(&format!("（丢弃 {dropped} 个越界关键帧）"));
+        }
     }
     outcome
 }
@@ -879,19 +923,35 @@ pub fn roll(doc: &ProjectDoc, layer_id: &str, to_frame: Frame) -> EditOutcome {
     }
 
     let mut candidate = doc.clone();
-    let track = &mut candidate.timeline.tracks[track_index];
-    track.layers[layer_index].end = to_frame;
-    track.layers[right_index].start = to_frame;
-    if let (Some(source), Some(value)) = (
-        track.layers[right_index].source.as_mut(),
-        right_source_after,
-    ) {
-        source.source_in = value;
-    }
+    let dropped = {
+        let track = &mut candidate.timeline.tracks[track_index];
+        track.layers[layer_index].end = to_frame;
+        track.layers[right_index].start = to_frame;
+        if let (Some(source), Some(value)) = (
+            track.layers[right_index].source.as_mut(),
+            right_source_after,
+        ) {
+            source.source_in = value;
+        }
+        // 关键帧是层内帧：左层起点不动、只缩/放时长；右层起点跟着切点走且
+        // source_in 推进了 delta ⇒ 内容基准左移 delta，键按 -delta 平移。
+        let left = &mut track.layers[layer_index];
+        let left_duration = left.end.saturating_sub(left.start);
+        let mut dropped = remap_layer_keyframes(left, left_duration, 0);
+        let right = &mut track.layers[right_index];
+        let right_duration = right.end.saturating_sub(right.start);
+        dropped += remap_layer_keyframes(right, right_duration, delta.saturating_neg());
+        dropped
+    };
 
     let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("roll {layer_id} 的切点到 {to_frame}（两层总时长不变）");
+        if dropped > 0 {
+            outcome
+                .summary
+                .push_str(&format!("（丢弃 {dropped} 个越界关键帧）"));
+        }
     }
     outcome
 }
@@ -950,7 +1010,8 @@ pub fn slip(doc: &ProjectDoc, layer_id: &str, by: Frame) -> EditOutcome {
 /// （前层/后层不能缩到 0、source 不能越界），否则整体拒绝、doc 原样返回。
 ///
 /// 选中层只改位置（`source_in` 不变）；前后层的 `source_in` 按时间线帧换算。
-/// 关键帧 / 标记相对各自层起点，不重映射（与 trim 同一规则）。
+/// 关键帧相对各自层起点：前层超出新时长的键丢弃、后层按 -by 平移（内容基准跟着
+/// source_in 走）；选中层整层平移、局部帧不变。超出新时长的键丢弃并在 summary 里报数量。
 pub fn slide(doc: &ProjectDoc, layer_id: &str, by: Frame) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
         return no_such_layer(doc, layer_id);
@@ -1017,20 +1078,37 @@ pub fn slide(doc: &ProjectDoc, layer_id: &str, by: Frame) -> EditOutcome {
     }
 
     let mut candidate = doc.clone();
-    let track = &mut candidate.timeline.tracks[track_index];
-    track.layers[previous_index].end += by;
-    track.layers[layer_index].start += by;
-    track.layers[layer_index].end += by;
-    track.layers[next_index].start += by;
-    if let (Some(source), Some(value)) =
-        (track.layers[next_index].source.as_mut(), next_source_after)
-    {
-        source.source_in = value;
-    }
+    let dropped = {
+        let track = &mut candidate.timeline.tracks[track_index];
+        track.layers[previous_index].end += by;
+        track.layers[layer_index].start += by;
+        track.layers[layer_index].end += by;
+        track.layers[next_index].start += by;
+        if let (Some(source), Some(value)) =
+            (track.layers[next_index].source.as_mut(), next_source_after)
+        {
+            source.source_in = value;
+        }
+        // 关键帧是层内帧：前层只缩/放时长；选中层整层平移、局部帧不变；
+        // 后层起点跟着走且 source_in 推进了 by ⇒ 内容基准左移 by，键按 -by 平移。
+        let previous = &mut track.layers[previous_index];
+        let previous_duration = previous.end.saturating_sub(previous.start);
+        let mut dropped = remap_layer_keyframes(previous, previous_duration, 0);
+        // 选中层：局部帧不动（层区间与内容一起平移）。
+        let next = &mut track.layers[next_index];
+        let next_duration = next.end.saturating_sub(next.start);
+        dropped += remap_layer_keyframes(next, next_duration, by.saturating_neg());
+        dropped
+    };
 
     let mut outcome = commit(doc, candidate);
     if outcome.is_ok() {
         outcome.summary = format!("slide {layer_id} 平移 {by} 帧（前后紧邻层相应 trim）");
+        if dropped > 0 {
+            outcome
+                .summary
+                .push_str(&format!("（丢弃 {dropped} 个越界关键帧）"));
+        }
     }
     outcome
 }
@@ -1167,7 +1245,7 @@ pub enum EditOp {
     SetProps {
         layer: String,
         path: String,
-        value: f32,
+        value: crate::schema::ParamValue,
     },
     /// 整条替换某个 `target` 的关键帧曲线（N3）。空列表 = 删除这条曲线。
     /// `frame` 是**相对图层起点**的帧号（0..duration）。
@@ -1225,7 +1303,7 @@ pub fn apply(doc: &ProjectDoc, op: &EditOp) -> EditOutcome {
         EditOp::Roll { layer, to } => roll(doc, layer, *to),
         EditOp::Slip { layer, by } => slip(doc, layer, *by),
         EditOp::Slide { layer, by } => slide(doc, layer, *by),
-        EditOp::SetProps { layer, path, value } => set_props(doc, layer, path, *value),
+        EditOp::SetProps { layer, path, value } => set_props(doc, layer, path, value),
         EditOp::SetKeyframes {
             layer,
             target,
@@ -1327,10 +1405,239 @@ fn param_int_issue(
     }
 }
 
+/// `#rgb` / `#rrggbb` / `#rrggbbaa` → RGBA 字节（认不出返回 None）。
+fn hex_to_rgba(text: &str) -> Option<[u8; 4]> {
+    let rgba = crate::project::parse_hex_color(text)?;
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some([byte(rgba[0]), byte(rgba[1]), byte(rgba[2]), byte(rgba[3])])
+}
+
+/// 把轨道级样式字段写进 `TrackV2.subtitle` / `TrackV2.danmaku`。
+///
+/// 轨道上没有对应样式（例如刚拷来的层挂在了没有 style 的轨上）时拒绝 ——
+/// 静默在轨道上造一份默认样式会让整条轨的其他层一起变样。
+fn write_track_style(
+    doc: &mut ProjectDoc,
+    track_index: usize,
+    path: &str,
+    value: &crate::schema::ParamValue,
+) -> Result<(), (&'static str, String)> {
+    use crate::schema::TrackKind;
+    let track = &mut doc.timeline.tracks[track_index];
+    match track.kind {
+        TrackKind::Subtitle => {
+            let Some(style) = track.subtitle.as_mut() else {
+                return Err(("unknown_prop_path", "这条字幕轨没有轨道样式".to_string()));
+            };
+            let f32v = || {
+                value
+                    .as_f32()
+                    .ok_or(("prop_type_mismatch", format!("{path} 需要数值")))
+            };
+            let color = || {
+                value
+                    .as_str()
+                    .and_then(hex_to_rgba)
+                    .ok_or_else(|| ("prop_bad_color", format!("{path} 需要十六进制颜色")))
+            };
+            match path {
+                "font_ratio" => style.font_ratio = f32v()?,
+                "bottom_margin" => style.bottom_margin = f32v()?,
+                "color" => style.color = color()?,
+                "outline" => {
+                    style.outline = value
+                        .as_bool()
+                        .ok_or(("prop_type_mismatch", format!("{path} 需要布尔值")))?
+                }
+                "stroke_ratio" => style.stroke_ratio = f32v()?,
+                "stroke_color" => style.stroke_color = color()?,
+                "font_weight" => style.font_weight = f32v()?.round() as u32,
+                "font_family" => {
+                    let text = value
+                        .as_str()
+                        .ok_or(("prop_type_mismatch", format!("{path} 需要文本")))?;
+                    style.font_family = if text.is_empty() {
+                        None
+                    } else {
+                        Some(text.to_string())
+                    };
+                }
+                other => {
+                    return Err((
+                        "prop_not_wired",
+                        format!("字幕轨样式属性 {other} 还没有写入落点"),
+                    ));
+                }
+            }
+        }
+        TrackKind::Danmaku => {
+            let Some(spec) = track.danmaku.as_mut() else {
+                return Err(("unknown_prop_path", "这条弹幕轨没有轨道样式".to_string()));
+            };
+            let f32v = || {
+                value
+                    .as_f32()
+                    .ok_or(("prop_type_mismatch", format!("{path} 需要数值")))
+            };
+            let color = || {
+                value
+                    .as_str()
+                    .and_then(hex_to_rgba)
+                    .ok_or_else(|| ("prop_bad_color", format!("{path} 需要十六进制颜色")))
+            };
+            match path {
+                "lanes" => spec.lanes = f32v()?.round() as u32,
+                "font_ratio" => spec.font_ratio = f32v()?,
+                "opacity" => spec.opacity = f32v()?,
+                "color" => spec.color = color()?,
+                "outline" => {
+                    spec.outline = value
+                        .as_bool()
+                        .ok_or(("prop_type_mismatch", format!("{path} 需要布尔值")))?
+                }
+                "stroke_ratio" => spec.stroke_ratio = f32v()?,
+                "font_weight" => spec.font_weight = f32v()?.round() as u32,
+                "font_family" => {
+                    let text = value
+                        .as_str()
+                        .ok_or(("prop_type_mismatch", format!("{path} 需要文本")))?;
+                    spec.font_family = if text.is_empty() {
+                        None
+                    } else {
+                        Some(text.to_string())
+                    };
+                }
+                other => {
+                    return Err((
+                        "prop_not_wired",
+                        format!("弹幕轨样式属性 {other} 还没有写入落点"),
+                    ));
+                }
+            }
+        }
+        TrackKind::Video | TrackKind::Audio => {
+            return Err(("unknown_prop_path", "这条轨不是字幕/弹幕轨".to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// 参数值的人读描述（报错消息用）。
+fn describe_param_value(value: &crate::schema::ParamValue) -> String {
+    match value {
+        crate::schema::ParamValue::Number(v) => format!("{v}"),
+        crate::schema::ParamValue::Bool(v) => format!("{v}"),
+        crate::schema::ParamValue::Text(v) => format!("{v:?}"),
+    }
+}
+
+/// 一个 `ParamValue` 对不对得上它的 `ParamSpec`（类型 / 范围 / 选项 / 颜色 / 文本长度）。
+///
+/// 返回 `(错误码后缀, 消息)`；`None` = 通过。AssetRef 的「素材存在」要整份文档
+/// 的 asset 表，那一半在 `project.rs::validate_project_doc_with` 里查。
+pub fn param_value_problem(
+    param: &crate::schema::ParamSpec,
+    value: &crate::schema::ParamValue,
+) -> Option<(&'static str, String)> {
+    use crate::schema::{ParamType, ParamValue};
+    let shown = describe_param_value(value);
+    match param.ty {
+        ParamType::Float | ParamType::Int => {
+            let ParamValue::Number(number) = value else {
+                return Some((
+                    "type_mismatch",
+                    format!("{} 需要数值，得到 {}", param.id, shown),
+                ));
+            };
+            if let Some(issue) = param_range_issue(param, *number, "", "") {
+                return Some(("out_of_range", issue.message));
+            }
+            if let Some(issue) = param_int_issue(param, *number, "", "") {
+                return Some(("not_integer", issue.message));
+            }
+            None
+        }
+        ParamType::Bool => match value {
+            ParamValue::Bool(_) => None,
+            _ => Some((
+                "type_mismatch",
+                format!("{} 需要布尔值，得到 {}", param.id, shown),
+            )),
+        },
+        ParamType::Enum => match value {
+            ParamValue::Text(text) if param.options.contains(&text.as_str()) => None,
+            ParamValue::Text(text) => Some((
+                "not_in_option",
+                format!(
+                    "{} 只能是 {:?} 之一，得到 {:?}",
+                    param.id, param.options, text
+                ),
+            )),
+            _ => Some((
+                "type_mismatch",
+                format!("{} 需要文本选项，得到 {}", param.id, shown),
+            )),
+        },
+        ParamType::Color => match value {
+            ParamValue::Text(text) if is_hex_color(text) => None,
+            ParamValue::Text(text) => Some((
+                "bad_color",
+                format!("{} 需要 #rgb/#rrggbb/#rrggbbaa，得到 {:?}", param.id, text),
+            )),
+            _ => Some((
+                "type_mismatch",
+                format!("{} 需要颜色文本，得到 {}", param.id, shown),
+            )),
+        },
+        ParamType::AssetRef => match value {
+            ParamValue::Text(text) if !text.is_empty() => None,
+            ParamValue::Text(_) => Some(("empty_asset", format!("{} 需要非空的素材 id", param.id))),
+            _ => Some((
+                "type_mismatch",
+                format!("{} 需要素材 id 文本，得到 {}", param.id, shown),
+            )),
+        },
+        ParamType::Text => match value {
+            ParamValue::Text(text) if text.chars().count() <= 1024 => None,
+            ParamValue::Text(_) => Some((
+                "text_too_long",
+                format!("{} 的文本超过 1024 个字符", param.id),
+            )),
+            _ => Some((
+                "type_mismatch",
+                format!("{} 需要文本，得到 {}", param.id, shown),
+            )),
+        },
+    }
+}
+
+/// `#rgb` / `#rrggbb` / `#rrggbbaa`（与 `project::parse_hex_color` 同口径）。
+fn is_hex_color(text: &str) -> bool {
+    let hex = text.trim().trim_start_matches('#');
+    matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 文档校验层用：把一个参数值的问题写进 `issues`（错误码 `effect_param_*`）。
+pub fn validate_param_value(
+    param: &crate::schema::ParamSpec,
+    value: &crate::schema::ParamValue,
+    path: &str,
+    issues: &mut Vec<Issue>,
+) {
+    if let Some((suffix, message)) = param_value_problem(param, value) {
+        issues.push(Issue::new(&format!("effect_param_{suffix}"), path, message));
+    }
+}
+
 /// 设置一个属性（N3）：只接受 `ElementTypeSpec.props` 声明的 layer 级属性，
 /// 或 `effect.<下标>.<参数名>`（`EffectSpec.params` 的 ParamSpec）。
-/// 未知 path / 越界 / 非有限数一律拒绝，doc 一个字节都不动。
-fn set_props(doc: &ProjectDoc, layer_id: &str, path: &str, value: f32) -> EditOutcome {
+/// 未知 path / 越界 / 类型不符一律拒绝，doc 一个字节都不动。
+fn set_props(
+    doc: &ProjectDoc,
+    layer_id: &str,
+    path: &str,
+    value: &crate::schema::ParamValue,
+) -> EditOutcome {
     let Some((track_index, layer_index)) = locate(doc, layer_id) else {
         return rejected(
             doc,
@@ -1341,23 +1648,56 @@ fn set_props(doc: &ProjectDoc, layer_id: &str, path: &str, value: f32) -> EditOu
     };
     let layer = &doc.timeline.tracks[track_index].layers[layer_index];
 
-    // ① layer 级属性：只认 ElementTypeSpec.props 里声明过的 id。
+    // ① 轨道级样式（字幕 / 弹幕）：样式住在 `TrackV2.subtitle` / `danmaku` 上，
+    //    不是图层字段。先于 layer 级属性判，否则会掉进下面的「prop_not_wired」。
+    let track_kind = doc.timeline.tracks[track_index].kind;
+    if matches!(
+        track_kind,
+        crate::schema::TrackKind::Subtitle | crate::schema::TrackKind::Danmaku
+    ) {
+        if let Some(element) = crate::element::element_type_of(layer, doc) {
+            if let Some(param) = element.props.iter().find(|param| param.id == path) {
+                if let Some((suffix, message)) = param_value_problem(param, value) {
+                    return EditOutcome {
+                        doc: doc.clone(),
+                        issues: vec![Issue::new(&format!("prop_{suffix}"), path, message)],
+                        summary: String::new(),
+                    };
+                }
+                let mut candidate = doc.clone();
+                if let Err((code, message)) =
+                    write_track_style(&mut candidate, track_index, path, value)
+                {
+                    return rejected(doc, code, path, message);
+                }
+                let mut outcome = commit(doc, candidate);
+                if outcome.is_ok() {
+                    outcome.summary =
+                        format!("设置 {layer_id}.{path} = {}", describe_param_value(value));
+                }
+                return outcome;
+            }
+        }
+    }
+
+    // ② layer 级属性：只认 ElementTypeSpec.props 里声明过的 id。
     if let Some(element) = crate::element::element_type_of(layer, doc) {
         if let Some(param) = element.props.iter().find(|param| param.id == path) {
-            if let Some(issue) = param_range_issue(param, value, "prop_out_of_range", path) {
+            if let Some((suffix, message)) = param_value_problem(param, value) {
                 return EditOutcome {
                     doc: doc.clone(),
-                    issues: vec![issue],
+                    issues: vec![Issue::new(&format!("prop_{suffix}"), path, message)],
                     summary: String::new(),
                 };
             }
-            if let Some(issue) = param_int_issue(param, value, "prop_not_integer", path) {
-                return EditOutcome {
-                    doc: doc.clone(),
-                    issues: vec![issue],
-                    summary: String::new(),
-                };
-            }
+            let Some(value) = value.as_f32() else {
+                return rejected(
+                    doc,
+                    "prop_type_mismatch",
+                    path,
+                    format!("{} 需要数值", param.id),
+                );
+            };
             let mut candidate = doc.clone();
             let target_layer = &mut candidate.timeline.tracks[track_index].layers[layer_index];
             match path {
@@ -1386,7 +1726,7 @@ fn set_props(doc: &ProjectDoc, layer_id: &str, path: &str, value: f32) -> EditOu
         }
     }
 
-    // ② 特效参数：effect.<下标>.<参数名>。
+    // ③ 特效参数：effect.<下标>.<参数名>。
     if let Some(parsed) = crate::schema::parse_effect_target(path) {
         let Some(effect) = layer.effects.get(parsed.index) else {
             return rejected(
@@ -1412,27 +1752,20 @@ fn set_props(doc: &ProjectDoc, layer_id: &str, path: &str, value: f32) -> EditOu
                 format!("{} 没有参数 {}", effect.kind, parsed.param),
             );
         };
-        if let Some(issue) = param_range_issue(param, value, "prop_out_of_range", path) {
+        if let Some((suffix, message)) = param_value_problem(param, value) {
             return EditOutcome {
                 doc: doc.clone(),
-                issues: vec![issue],
-                summary: String::new(),
-            };
-        }
-        if let Some(issue) = param_int_issue(param, value, "prop_not_integer", path) {
-            return EditOutcome {
-                doc: doc.clone(),
-                issues: vec![issue],
+                issues: vec![Issue::new(&format!("prop_{suffix}"), path, message)],
                 summary: String::new(),
             };
         }
         let mut candidate = doc.clone();
         candidate.timeline.tracks[track_index].layers[layer_index].effects[parsed.index]
             .params
-            .insert(parsed.param.clone(), value);
+            .insert(parsed.param.clone(), value.clone());
         let mut outcome = commit(doc, candidate);
         if outcome.is_ok() {
-            outcome.summary = format!("设置 {layer_id}.{path} = {value}");
+            outcome.summary = format!("设置 {layer_id}.{path} = {}", describe_param_value(value));
         }
         return outcome;
     }
@@ -1563,7 +1896,7 @@ fn set_keyframes(
         if !effect_mut.params.contains_key(&parsed.param) {
             effect_mut
                 .params
-                .insert(parsed.param.clone(), param.default);
+                .insert(parsed.param.clone(), param.default_value());
         }
     }
     let mut rest: Vec<Keyframe> = layer_mut
@@ -2705,7 +3038,10 @@ mod tests {
     fn with_gaussian(mut value: Layer, radius: f32) -> Layer {
         value.effects = vec![crate::schema::Effect {
             kind: "gaussian_blur".to_string(),
-            params: std::collections::BTreeMap::from([("radius".to_string(), radius)]),
+            params: std::collections::BTreeMap::from([(
+                "radius".to_string(),
+                crate::schema::ParamValue::from(radius),
+            )]),
             ..Default::default()
         }];
         value
@@ -2721,37 +3057,37 @@ mod tests {
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "opacity".to_string(),
-                value: 0.4,
+                value: 0.4.into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "x".to_string(),
-                value: 12.0,
+                value: 12.0.into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "y".to_string(),
-                value: -8.0,
+                value: (-8.0).into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "scale".to_string(),
-                value: 0.5,
+                value: 0.5.into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "rotation".to_string(),
-                value: 15.0,
+                value: 15.0.into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "corner_radius".to_string(),
-                value: 4.0,
+                value: 4.0.into(),
             },
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "effect.0.radius".to_string(),
-                value: 8.0,
+                value: 8.0.into(),
             },
         ];
         for op in &cases {
@@ -2768,8 +3104,8 @@ mod tests {
         assert_eq!(out.doc.timeline.tracks[0].layers[0].transform.scale, 0.5);
         let out = apply(&base, &cases[6]);
         assert_eq!(
-            out.doc.timeline.tracks[0].layers[0].effects[0].params["radius"],
-            8.0
+            out.doc.timeline.tracks[0].layers[0].effects[0].params["radius"].as_f32(),
+            Some(8.0)
         );
     }
 
@@ -2797,7 +3133,7 @@ mod tests {
                 &EditOp::SetProps {
                     layer: layer_id.to_string(),
                     path: path.to_string(),
-                    value,
+                    value: value.into(),
                 },
             );
             assert!(!outcome.is_ok(), "{path}={value} 不该被接受");
@@ -2819,7 +3155,7 @@ mod tests {
             &EditOp::SetProps {
                 layer: "a".to_string(),
                 path: "gain".to_string(),
-                value: 12.0,
+                value: 12.0.into(),
             },
         );
         assert!(out.is_ok(), "{:?}", out.issues);
@@ -2829,7 +3165,7 @@ mod tests {
             &EditOp::SetProps {
                 layer: "a".to_string(),
                 path: "gain".to_string(),
-                value: -1.0,
+                value: (-1.0).into(),
             },
         );
         assert!(
@@ -2843,7 +3179,7 @@ mod tests {
             &EditOp::SetProps {
                 layer: "a".to_string(),
                 path: "opacity".to_string(),
-                value: 0.5,
+                value: 0.5.into(),
             },
         );
         assert!(
@@ -2862,8 +3198,8 @@ mod tests {
         noise.effects = vec![crate::schema::Effect {
             kind: "noise".to_string(),
             params: std::collections::BTreeMap::from([
-                ("amount".to_string(), 0.35),
-                ("seed".to_string(), 3.0),
+                ("amount".to_string(), crate::schema::ParamValue::from(0.35)),
+                ("seed".to_string(), crate::schema::ParamValue::from(3.0)),
             ]),
             ..Default::default()
         }];
@@ -2874,7 +3210,7 @@ mod tests {
             &EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "effect.0.seed".to_string(),
-                value: 1.5,
+                value: 1.5.into(),
             },
         );
         assert!(!bad.is_ok(), "seed=1.5 不该被接受：{:?}", bad.issues);
@@ -2892,13 +3228,13 @@ mod tests {
             &EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "effect.0.seed".to_string(),
-                value: 5.0,
+                value: 5.0.into(),
             },
         );
         assert!(good.is_ok(), "{:?}", good.issues);
         assert_eq!(
-            good.doc.timeline.tracks[0].layers[0].effects[0].params["seed"],
-            5.0
+            good.doc.timeline.tracks[0].layers[0].effects[0].params["seed"].as_f32(),
+            Some(5.0)
         );
     }
 
@@ -3070,8 +3406,8 @@ mod tests {
         };
         let out = assert_apply_undo_redo_bytes(&base, &op);
         assert_eq!(
-            out.timeline.tracks[0].layers[0].effects[0].params["radius"],
-            0.0
+            out.timeline.tracks[0].layers[0].effects[0].params["radius"].as_f32(),
+            Some(0.0)
         );
         assert_eq!(out.timeline.tracks[0].layers[0].keyframes.len(), 1);
     }
@@ -3082,8 +3418,8 @@ mod tests {
         base.timeline.tracks[0].layers[0].effects = vec![crate::schema::Effect {
             kind: "noise".to_string(),
             params: std::collections::BTreeMap::from([
-                ("amount".to_string(), 0.5),
-                ("seed".to_string(), 1.0),
+                ("amount".to_string(), crate::schema::ParamValue::from(0.5)),
+                ("seed".to_string(), crate::schema::ParamValue::from(1.0)),
             ]),
             ..Default::default()
         }];
@@ -3164,7 +3500,7 @@ mod tests {
         let op = EditOp::SetProps {
             layer: "c".to_string(),
             path: "opacity".to_string(),
-            value: 0.5,
+            value: 0.5.into(),
         };
         let text = serde_json::to_string(&op).expect("能序列化");
         assert_eq!(
@@ -3653,5 +3989,160 @@ mod tests {
         let value = serde_json::to_value(&many).expect("serialize");
         assert_eq!(value["op"], "remove_many");
         assert_eq!(serde_json::from_value::<EditOp>(value).unwrap(), many);
+    }
+
+    // ---- N2 关键帧重映射规则 ----
+
+    fn with_opacity_keys(mut l: Layer, keys: &[Frame]) -> Layer {
+        l.keyframes = keys
+            .iter()
+            .map(|frame| Keyframe {
+                frame: *frame,
+                target: "opacity".to_string(),
+                value: 0.5,
+                easing: Easing::Linear,
+            })
+            .collect();
+        l
+    }
+
+    #[test]
+    fn n2_trim入点把层内关键帧按被剪掉的帧左移() {
+        let original = doc(
+            tb(30, 1),
+            vec![with_opacity_keys(
+                layer("c", 10, 40, Some(0)),
+                &[0, 4, 9, 29],
+            )],
+        );
+        // 入点从 10 修到 14（delta=4）：内容基准左移 4，帧 4 变成 0；帧 0 落到 -4 被丢弃。
+        let outcome = assert_apply_undo_redo_bytes(
+            &original,
+            &EditOp::Trim {
+                layer: "c".to_string(),
+                edge: TrimEdge::In,
+                to: 14,
+            },
+        );
+        let frames: Vec<Frame> = outcome.timeline.tracks[0].layers[0]
+            .keyframes
+            .iter()
+            .map(|k| k.frame)
+            .collect();
+        assert_eq!(
+            frames,
+            vec![0, 5, 25],
+            "关键帧要跟着内容基准左移并丢掉越界键"
+        );
+        let applied = apply(
+            &original,
+            &EditOp::Trim {
+                layer: "c".to_string(),
+                edge: TrimEdge::In,
+                to: 14,
+            },
+        );
+        assert!(applied.summary.contains("丢弃 1 个"), "{}", applied.summary);
+    }
+
+    #[test]
+    fn n2_trim出点丢弃落在新时长外的关键帧() {
+        let original = doc(
+            tb(30, 1),
+            vec![with_opacity_keys(
+                layer("c", 10, 40, Some(0)),
+                &[0, 4, 15, 29],
+            )],
+        );
+        let outcome = assert_apply_undo_redo_bytes(
+            &original,
+            &EditOp::Trim {
+                layer: "c".to_string(),
+                edge: TrimEdge::Out,
+                to: 20,
+            },
+        );
+        let frames: Vec<Frame> = outcome.timeline.tracks[0].layers[0]
+            .keyframes
+            .iter()
+            .map(|k| k.frame)
+            .collect();
+        // 新时长 10：帧 15、29 越界；前两个不动。
+        assert_eq!(frames, vec![0, 4]);
+    }
+
+    #[test]
+    fn n2_roll重映射两层关键帧_右层键跟着内容走() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                with_opacity_keys(layer("a", 0, 10, Some(0)), &[0, 5, 9]),
+                with_opacity_keys(layer("b", 10, 30, Some(20)), &[0, 4, 19]),
+            ],
+        );
+        // 切点 10 -> 6（delta=-4）：左层时长 6（帧 9 丢弃）；右层起点 6、source_in 退 4
+        // ⇒ 同一素材帧落在同一时间线帧，局部帧整体 +4。
+        let outcome = assert_apply_undo_redo_bytes(
+            &original,
+            &EditOp::Roll {
+                layer: "a".to_string(),
+                to: 6,
+            },
+        );
+        let layers = &outcome.timeline.tracks[0].layers;
+        let left: Vec<Frame> = layers[0].keyframes.iter().map(|k| k.frame).collect();
+        let right: Vec<Frame> = layers[1].keyframes.iter().map(|k| k.frame).collect();
+        assert_eq!(left, vec![0, 5], "左层超出新时长的键丢弃");
+        assert_eq!(
+            right,
+            vec![4, 8, 23],
+            "右层键按 -delta 平移，仍贴在原内容上"
+        );
+    }
+
+    #[test]
+    fn n2_slide只平移后层关键帧_前层丢弃越界键() {
+        let original = doc(
+            tb(30, 1),
+            vec![
+                with_opacity_keys(layer("p", 0, 10, Some(0)), &[0, 5, 9]),
+                layer("m", 10, 20, Some(0)),
+                with_opacity_keys(layer("n", 20, 30, Some(0)), &[0, 4, 9]),
+            ],
+        );
+        // 选中层右移 3：前层变长（0..13，关键帧不动），后层 23..33 且 source_in 推进 3
+        // ⇒ 内容基准左移 3，键 0/4 变 -3/1（0 丢弃），帧 9 变 6。
+        let outcome = assert_apply_undo_redo_bytes(
+            &original,
+            &EditOp::Slide {
+                layer: "m".to_string(),
+                by: 3,
+            },
+        );
+        let layers = &outcome.timeline.tracks[0].layers;
+        let prev: Vec<Frame> = layers[0].keyframes.iter().map(|k| k.frame).collect();
+        let next: Vec<Frame> = layers[2].keyframes.iter().map(|k| k.frame).collect();
+        assert_eq!(prev, vec![0, 5, 9]);
+        assert_eq!(next, vec![1, 6]);
+    }
+
+    #[test]
+    fn n2_全局校验拒绝越界关键帧() {
+        let mut bad = doc(tb(30, 1), vec![layer("c", 0, 10, Some(0))]);
+        bad.timeline.tracks[0].layers[0].keyframes = vec![Keyframe {
+            frame: 10,
+            target: "opacity".to_string(),
+            value: 0.5,
+            easing: Easing::Linear,
+        }];
+        let issues = validate_project_doc(&bad);
+        assert!(
+            issues
+                .errors
+                .iter()
+                .any(|i| i.code == "keyframe_out_of_clip"),
+            "{:?}",
+            issues.errors
+        );
     }
 }

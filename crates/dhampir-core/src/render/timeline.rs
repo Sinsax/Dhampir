@@ -27,6 +27,36 @@ use crate::render::compose::{Compositor, LayerDraw, MaskInput};
 use crate::render::warp::WarpRenderer;
 use crate::wgpu;
 
+/// 把一个特效参数读成槽位用的 `f32`。
+///
+/// * 数值（Float / Int）→ 原值（非有限数视为没给）；
+/// * 枚举文本 → 在 `ParamSpec.options` 里的下标（`solid=0 / linear=1 / radial=2`，
+///   与着色器里 `overlay_shape` 的数值约定一致 —— 枚举与数值的翻译只在这一处）；
+/// * 布尔 → 1 / 0；其余（颜色 / 素材引用 / 文本）不参与数值槽位。
+///
+/// 槽位表只认数值，但登记表已经从「只有 f32」升级成 `ParamValue`；这个函数是
+/// 两者之间唯一的换算点，避免每个管线各自写一份映射。
+fn slot_number(effect: &Effect, spec: &dhampir_effects::EffectSpec, name: &str) -> Option<f32> {
+    use dhampir_timeline::schema::{ParamType, ParamValue};
+    let value = effect.params.get(name)?;
+    match value {
+        ParamValue::Number(v) => v.is_finite().then_some(*v),
+        ParamValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        ParamValue::Text(text) => {
+            let param = spec.param_spec(name)?;
+            if param.ty == ParamType::Enum {
+                param
+                    .options
+                    .iter()
+                    .position(|option| *option == text.as_str())
+                    .map(|index| index as f32)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// 源纹理的提供者。宿主实现它——浏览器那边是 video 元素，native 那边是解码器或文件。
 pub trait SourceResolver {
     /// 给出这个 source 在**这一帧**上对应的纹理与尺寸。给不出来就返回 None（该层会被跳过）。
@@ -260,9 +290,9 @@ pub fn blur_radius(effects: &[Effect]) -> u32 {
         if spec.pipeline != EffectPipeline::SeparableBlur {
             continue;
         }
-        if let Some(value) = effect.params.get("radius") {
-            if value.is_finite() && *value > radius {
-                radius = *value;
+        if let Some(value) = effect.params.get("radius").and_then(|v| v.as_f32()) {
+            if value.is_finite() && value > radius {
+                radius = value;
             }
         }
     }
@@ -390,7 +420,7 @@ pub fn color_params(effects: &[Effect]) -> crate::render::ColorAdjustParams {
         if spec.pipeline != dhampir_timeline::schema::EffectPipeline::ColorAdjust {
             continue;
         }
-        let param = |name: &str| effect.params.get(name).copied().filter(|v| v.is_finite());
+        let param = |name: &str| slot_number(effect, spec, name);
         // ---------------------------------------------------------------------
         // P5：**按登记表的 `slots` 写**，不再按 `kind` 手写 match。
         // ---------------------------------------------------------------------
@@ -648,7 +678,7 @@ pub fn color_mask_params(
         }
         // 这一帧这条特效的整体强度（时间窗已折进来）。
         let strength = effect.opacity.clamp(0.0, 1.0);
-        let param = |name: &str| effect.params.get(name).copied().filter(|v| v.is_finite());
+        let param = |name: &str| slot_number(effect, spec, name);
         // ---------------------------------------------------------------------
         // P5：**按登记表的 `slots` 写槽位**，不再按 `kind` 手写 match。
         // ---------------------------------------------------------------------
@@ -863,7 +893,7 @@ pub fn warp_params(
         // **幅度乘它、频率不乘** —— 频率是"抖多快"，不是"抖多少"；
         // 乘上去会让窗口边缘的频率突然变化，看起来像卡了一下。
         let strength = effect.opacity.clamp(0.0, 1.0);
-        let param = |name: &str| effect.params.get(name).copied().filter(|v| v.is_finite());
+        let param = |name: &str| slot_number(effect, spec, name);
         // ---------------------------------------------------------------------
         // P5：**按登记表的 `slots` 写**，不再按 `kind` 手写 match。
         // ---------------------------------------------------------------------
@@ -2066,7 +2096,12 @@ mod tests {
             kind: kind.to_string(),
             params: params
                 .iter()
-                .map(|(key, value)| (key.to_string(), *value))
+                .map(|(key, value)| {
+                    (
+                        key.to_string(),
+                        dhampir_timeline::schema::ParamValue::from(*value),
+                    )
+                })
                 .collect(),
             window: dhampir_timeline::schema::Window::Always,
             opacity: 1.0,
@@ -2532,7 +2567,12 @@ mod plan_tests {
             kind: kind.to_string(),
             params: params
                 .iter()
-                .map(|(key, value)| (key.to_string(), *value))
+                .map(|(key, value)| {
+                    (
+                        key.to_string(),
+                        dhampir_timeline::schema::ParamValue::from(*value),
+                    )
+                })
                 .collect(),
             window: dhampir_timeline::schema::Window::Always,
             opacity: 1.0,
@@ -2859,10 +2899,12 @@ mod plan_tests {
     #[test]
     fn 覆盖层的角度在这里就转成弧度() {
         // **度转弧度只在一处发生**：两边各转一遍会让 90 度变成 90 弧度。
-        let effects = vec![effect(
-            "overlay",
-            &[("amount", 1.0), ("angle", 180.0), ("shape", 1.0)],
-        )];
+        let mut fx = effect("overlay", &[("amount", 1.0), ("angle", 180.0)]);
+        fx.params.insert(
+            "shape".to_string(),
+            dhampir_timeline::schema::ParamValue::Text("linear".to_string()),
+        );
+        let effects = vec![fx];
         let params = color_mask_params(&effects, (1920, 1080), 0);
         assert!(
             (params.overlay_angle - std::f32::consts::PI).abs() < 1e-5,
@@ -3080,7 +3122,15 @@ mod p5_slot_tests {
     fn eff(kind: &str, params: &[(&str, f32)]) -> Effect {
         Effect {
             kind: kind.to_string(),
-            params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            params: params
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        dhampir_timeline::schema::ParamValue::from(*v),
+                    )
+                })
+                .collect(),
             window: dhampir_timeline::schema::Window::Always,
             opacity: 1.0,
         }
@@ -3191,15 +3241,29 @@ mod p5_slot_tests {
                 vec![("amount", 0.5), ("radius", 0.9), ("softness", 0.25)],
             ),
             ("noise", vec![("amount", 0.5), ("seed", 3.0)]),
-            (
-                "overlay",
-                vec![("amount", 0.5), ("shape", 2.0), ("angle", 90.0)],
-            ),
+            ("overlay", vec![("amount", 0.5), ("angle", 90.0)]),
         ];
         for (kind, params) in cases {
-            let p = color_mask_params(&[eff(kind, &params)], (100, 100), 0);
+            let mut fx = eff(kind, &params);
+            if kind == "overlay" {
+                fx.params.insert(
+                    "shape".to_string(),
+                    dhampir_timeline::schema::ParamValue::Text("radial".to_string()),
+                );
+            }
+            let p = color_mask_params(&[fx], (100, 100), 0);
             assert!(!p.is_identity(), "{kind} 应当写出了非恒等参数");
         }
+        // 枚举 shape：文本 → 槽位数值（radial = 2）。
+        let mut radial = eff("overlay", &[("amount", 0.5), ("angle", 90.0)]);
+        radial.params.insert(
+            "shape".to_string(),
+            dhampir_timeline::schema::ParamValue::Text("radial".to_string()),
+        );
+        assert_eq!(
+            color_mask_params(&[radial], (100, 100), 0).overlay_shape,
+            2.0
+        );
         // 暗角的 softness 下限（原实现的 `.max(1e-3)`）在这条泛化路径上也要生效。
         let p = color_mask_params(
             &[eff("vignette", &[("amount", 0.5), ("softness", 0.0)])],

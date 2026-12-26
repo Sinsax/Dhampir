@@ -1,8 +1,8 @@
 # 宿主 API
 
-Version: 9
+Version: 10
 
-形状的真值在 `crates/dhampir-host-protocol/src/lib.rs`；TS 类型在 `schema/host-api-v9.d.ts`（`scripts/host-api-contract.mjs` 生成）；版本问 `dhampir_host_api_version`；导出名单在文末。本文件由 `scripts/api-surface.mjs` 钉住 `Version:` 行与文末名单，其余说明由人写。
+形状的真值在 `crates/dhampir-host-protocol/src/lib.rs`；TS 类型在 `schema/host-api-v10.d.ts`（`scripts/host-api-contract.mjs` 生成）；版本问 `dhampir_host_api_version`；导出名单在文末。本文件由 `scripts/api-surface.mjs` 钉住 `Version:` 行与文末名单，其余说明由人写。
 
 ## 版本与构建
 
@@ -76,6 +76,16 @@ step / group / animatable / unit）。`dhampir_command_specs` 从 10 条变 12 �
 N4 同版再追加 3 条（`clipboard.paste` / `clipboard.duplicate` / `timeline.removeMany`），
 到 **15 条**；前 12 条 id 不动（清单内容增加，导出面与返回体形状没有变化，不再升版本）。
 
+## v9 -> v10 变了什么（手势合并键）
+
+导出面多一条 `dhampir_command_apply_ex(command_id, args_json, base_rev, coalesce_key)`：
+与 `dhampir_command_apply` 同一套校验 / rev / 返回体，多了第 4 个参数「手势合并键」。
+非空且与上一次成功的键相同 ⇒ 不重复压历史（`History::push_coalescing`），
+一次拖拽 / 一次滑杆拖动只占一步撤销；空串 = 与旧入口完全一致。
+`dhampir_command_apply` 保留（行为不变，等价于 `coalesce_key = ""`）。
+`Effect.params` 的值类型本版仍是数值（`BTreeMap<String, f32>`）；`ParamType` 的其余变体
+尚未启用（待 `ParamValue` 升级）。
+
 ## S4：返回体的名字（当时版本 8）
 
 `timeline_host.rs` 里原先用 `json!` 手拼的公开返回体现在是 `dhampir-host-protocol` 的命名 struct：
@@ -83,7 +93,7 @@ N4 同版再追加 3 条（`clipboard.paste` / `clipboard.duplicate` / `timeline
 `BeginFrameResult`（含 `FrameCacheStatsView` / `UploadStatsView`）、
 `TextFrameResult` / `TextFrameErrorView`（`dhampir_project_text_frame` 的成功 / 失败两套形状）、
 `SetSubtitlesResult`（`dhampir_project_set_subtitles`）。键集与值都不变（只是 JSON 对象的键序变成
-struct 声明序），**`HOST_API_VERSION` 当时仍是 8**。完整 TS 在 `schema/host-api-v9.d.ts`。
+struct 声明序），**`HOST_API_VERSION` 当时仍是 8**。完整 TS 在 `schema/host-api-v10.d.ts`。
 
 清单里的文字形状 `TextFrameItemView` / `DanmakuFrameItemView` / `TextFrameStyleView` 由 wasm 与
 worker 共用（转换宏 `text_frame_*_view!`）。**已知漂移**：worker 的 style 仍是 8 键
@@ -104,6 +114,7 @@ worker 共用（转换宏 `text_frame_*_view!`）。**已知漂移**：worker �
 - `dhampir_asset_load_animation`
 - `dhampir_build_id`
 - `dhampir_command_apply`
+- `dhampir_command_apply_ex`
 - `dhampir_command_specs`
 - `dhampir_editor_schema`
 - `dhampir_editor_state`

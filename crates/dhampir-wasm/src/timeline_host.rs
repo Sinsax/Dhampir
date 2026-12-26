@@ -2187,8 +2187,33 @@ pub fn dhampir_editor_schema() -> String {
 }
 
 /// 执行一个文档命令；`base_rev` 不匹配时不应用并返回 `stale_document`。
+///
+/// 这是不带合并键的入口（每次成功都压一步历史）。
 #[wasm_bindgen]
 pub fn dhampir_command_apply(command_id: &str, args_json: &str, base_rev: u32) -> String {
+    command_apply_impl(command_id, args_json, base_rev, "")
+}
+
+/// 同 `dhampir_command_apply`，但带一个手势合并键（host_api 10）。
+///
+/// 一次拖拽 / 拖滑杆会连续发很多次命令；键非空且与上一步相同 ⇒ 不重复压栈
+/// （`History::push_coalescing`），撤销回到手势之前。空键 = 普通 `push`。
+#[wasm_bindgen]
+pub fn dhampir_command_apply_ex(
+    command_id: &str,
+    args_json: &str,
+    base_rev: u32,
+    coalesce_key: &str,
+) -> String {
+    command_apply_impl(command_id, args_json, base_rev, coalesce_key)
+}
+
+fn command_apply_impl(
+    command_id: &str,
+    args_json: &str,
+    base_rev: u32,
+    coalesce_key: &str,
+) -> String {
     let current_rev = REV.with(|r| r.get());
     let current = PROJECT.with(|slot| slot.borrow().clone());
     let Some(doc) = current else {
@@ -2259,7 +2284,14 @@ pub fn dhampir_command_apply(command_id: &str, args_json: &str, base_rev: u32) -
         } else {
             outcome.summary.clone()
         };
-        HISTORY.with(|h| h.borrow_mut().push(label, doc.clone()));
+        HISTORY.with(|h| {
+            let mut history = h.borrow_mut();
+            if coalesce_key.is_empty() {
+                history.push(label, doc.clone());
+            } else {
+                history.push_coalescing(label, doc.clone(), coalesce_key);
+            }
+        });
         PROJECT.with(|slot| *slot.borrow_mut() = Some(outcome.doc.clone()));
         REV.with(|r| r.set(r.get().saturating_add(1)));
         invalidate_frame_cache();
@@ -4344,6 +4376,118 @@ mod tests {
         ] {
             assert!(plain.get(key).is_none(), "缺省时不该出现 {key}：{plain}");
         }
+    }
+
+    /// 同一 coalesceKey 连续 3 次 apply → 历史深度 1（撤销一次回到拖动前）。
+    #[wasm_bindgen_test]
+    fn 合并键相同的连续命令只压一步历史() {
+        open_fixture();
+        let before = doc();
+        let state: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(state["rev"], 0, "{state}");
+
+        // 同一手势：c 从 60 移到 61 / 62 / 63，rev 每次 +1，但历史只压一步。
+        for (index, to) in [61, 62, 63].iter().enumerate() {
+            let args = format!(r#"{{"layer":"c","to":{to}}}"#);
+            let outcome: serde_json::Value = serde_json::from_str(&dhampir_command_apply_ex(
+                "timeline.move",
+                &args,
+                index as u32,
+                "gesture:timeline.move:g1",
+            ))
+            .expect("command");
+            assert_eq!(outcome["ok"], serde_json::Value::Bool(true), "{outcome}");
+            assert_eq!(outcome["rev"], index as u32 + 1, "{outcome}");
+            assert_eq!(
+                outcome["history"]["canUndo"],
+                serde_json::Value::Bool(true),
+                "{outcome}"
+            );
+        }
+        assert_ne!(doc(), before, "拖动必须真的改了 doc");
+
+        // 撤销一次就回到拖动前（历史深度 1，而不是 3）。
+        let undo: serde_json::Value = serde_json::from_str(&dhampir_project_undo()).expect("undo");
+        assert_eq!(undo["ok"], serde_json::Value::Bool(true), "{undo}");
+        assert_eq!(doc(), before, "撤销一次要逐字节回到拖动之前");
+        let after: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(
+            after["history"]["canUndo"],
+            serde_json::Value::Bool(false),
+            "合并键相同的三次应当只占一步：{after}"
+        );
+    }
+
+    /// 换一个 coalesceKey → 新的一步；不带 key 的就是普通压栈。
+    #[wasm_bindgen_test]
+    fn 合并键换了就压新步() {
+        open_fixture();
+        let before = doc();
+        let first: serde_json::Value = serde_json::from_str(&dhampir_command_apply_ex(
+            "timeline.move",
+            r#"{"layer":"c","to":61}"#,
+            0,
+            "gesture:timeline.move:g1",
+        ))
+        .expect("first");
+        assert_eq!(first["ok"], serde_json::Value::Bool(true), "{first}");
+        let after_first = doc();
+        let second: serde_json::Value = serde_json::from_str(&dhampir_command_apply_ex(
+            "timeline.move",
+            r#"{"layer":"c","to":62}"#,
+            1,
+            "gesture:timeline.move:g2",
+        ))
+        .expect("second");
+        assert_eq!(second["ok"], serde_json::Value::Bool(true), "{second}");
+
+        // 第一次撤销回到 g1 之后；第二次撤销才是拖动前。
+        assert_eq!(step(true)["ok"], serde_json::Value::Bool(true));
+        assert_eq!(doc(), after_first, "换 key 之后撤销只退最后一步");
+        assert_eq!(step(true)["ok"], serde_json::Value::Bool(true));
+        assert_eq!(doc(), before, "再撤销一次才回到最初");
+
+        // 不带 key 的入口（dhampir_command_apply）每次都压新步。
+        open_fixture();
+        assert!(ok(&{
+            serde_json::from_str(&dhampir_command_apply(
+                "timeline.move",
+                r#"{"layer":"c","to":61}"#,
+                0,
+            ))
+            .expect("apply")
+        }));
+        assert!(ok(&{
+            serde_json::from_str(&dhampir_command_apply(
+                "timeline.move",
+                r#"{"layer":"c","to":62}"#,
+                1,
+            ))
+            .expect("apply")
+        }));
+        let after_plain = doc();
+        assert_eq!(step(true)["ok"], serde_json::Value::Bool(true));
+        assert_ne!(doc(), after_plain, "普通入口第二次应当是新的一步");
+        assert_eq!(step(true)["ok"], serde_json::Value::Bool(true));
+        assert_eq!(doc(), before, "普通入口两步都要撤得回来");
+    }
+
+    /// Esc 场景（不提交）：没调 apply ⇒ rev / history / doc 都不动。
+    #[wasm_bindgen_test]
+    fn 取消手势不发命令就不涨_rev_也不压历史() {
+        open_fixture();
+        let before = doc();
+        let state: serde_json::Value =
+            serde_json::from_str(&dhampir_editor_state()).expect("state");
+        assert_eq!(state["rev"], 0, "{state}");
+        assert_eq!(
+            state["history"]["canUndo"],
+            serde_json::Value::Bool(false),
+            "{state}"
+        );
+        assert_eq!(doc(), before);
     }
 
     /// noop（成功但 doc 没变）不占一步、不涨 rev —— 契约 §2.2 原文「view、noop 不涨」。

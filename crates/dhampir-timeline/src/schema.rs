@@ -123,6 +123,10 @@ impl Default for Transform {
     }
 }
 
+// `ParamValue` 与 `ParamSpec` 同住注册表 crate（`default_value()` 要构造它），
+// 这里重导出，既有的 `dhampir_timeline::schema::ParamValue` 路径继续可用。
+pub use dhampir_effects::ParamValue;
+
 /// 特效：类型 + 参数。**不接受可上传的 shader**——那等于把两端一致性交给用户。
 ///
 /// # 三个字段各管一件事
@@ -142,7 +146,7 @@ pub struct Effect {
     pub kind: String,
     /// 参数用 BTreeMap：同一份工程序列化出来必须**逐字节相同**，HashMap 做不到这点。
     #[serde(default)]
-    pub params: BTreeMap<String, f32>,
+    pub params: BTreeMap<String, ParamValue>,
     /// 时间窗。缺省 `Always` = 老工程的行为（整个图层生命周期都生效）。
     #[serde(default, skip_serializing_if = "is_always_window")]
     pub window: Window,

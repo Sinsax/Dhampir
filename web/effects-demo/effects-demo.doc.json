@@ -1,5 +1,5 @@
 {
-  "project_schema": 2,
+  "project_schema": 3,
   "generator": {
     "app": "dhampir",
     "version": "0.0.1"
@@ -72,7 +72,7 @@
     }
   ],
   "timeline": {
-    "schema": 3,
+    "schema": 5,
     "timebase": {
       "num": 30,
       "den": 1

@@ -175,6 +175,74 @@ pub enum EffectPipeline {
     Warp,
 }
 
+/// 一个特效参数的值（`ParamValue` 升级：参数不再只能是 f32）。
+///
+/// `#[serde(untagged)]`：JSON 数字 → `Number`、布尔 → `Bool`、字符串 → `Text`。
+/// 数值参数保持 `Number`，所以既有工程（`{"radius": 4}`）逐字节语义不变；
+/// `Bool` / `Text`（Enum / Color / AssetRef 都落在 `Text`）供 `ParamType` 的其余变体使用。
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Number(f32),
+    Bool(bool),
+    Text(String),
+}
+
+impl ParamValue {
+    /// 数值读取（非数值返回 None —— 校验层会拦住类型不符）。
+    pub fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::Number(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(v) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+}
+
+impl From<f32> for ParamValue {
+    fn from(value: f32) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<i32> for ParamValue {
+    fn from(value: i32) -> Self {
+        Self::Number(value as f32)
+    }
+}
+
+impl From<bool> for ParamValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<&str> for ParamValue {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_string())
+    }
+}
+
+impl From<String> for ParamValue {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
 /// 参数类型。属性面板的控件由它派生 —— 没有按 kind 手写的表单。
 ///
 /// 首批 16 个特效只用 `Float` / `Int`（数值）；其余变体是契约预留，
@@ -197,6 +265,13 @@ pub enum ParamType {
 /// **这是属性面板与关键帧菱形的唯一真源**：控件、范围、步长、可动画都只读它；
 /// 校验层（`layer.rs::validate_timeline_v2_with`）读同一张表的 `min/max`。
 /// 这里不挂 Vue 组件名、不挂回调 —— 控件类型是 `ty` 的封闭映射。
+///
+/// # 数值与文本两套缺省
+///
+/// `default` 管 Float/Int（也是 Bool 的 0/1 形式）；`default_text` 管
+/// Enum/Color/AssetRef/Text（`default_value()` 按 `ty` 选一个给出 `ParamValue`）。
+/// 分成两个标量而不是一个 enum：`ParamSpec` 是 `const` 构造的，这样所有既有
+/// `float(...)` / `fixed_int(...)` 构造点只多写两个字段，不用改调用形状。
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParamSpec {
@@ -210,7 +285,7 @@ pub struct ParamSpec {
     pub min: Option<f32>,
     /// 允许的最大值（含）；None = 不设上界。
     pub max: Option<f32>,
-    /// 缺省值（新建参数 / UI 重置用；必须落在 `min..=max`）。
+    /// 数值缺省值（Float / Int；Bool 用 `default != 0.0`）。必须落在 `min..=max`。
     pub default: f32,
     /// 滑杆步长（必须 > 0）。
     pub step: f32,
@@ -220,12 +295,27 @@ pub struct ParamSpec {
     pub animatable: bool,
     /// 单位（如 px / °），仅显示用。
     pub unit: Option<&'static str>,
+    /// Enum 的合法选项（`ty == Enum` 时必须非空）。
+    pub options: &'static [&'static str],
+    /// 文本缺省值（Enum / Color / AssetRef / Text）。
+    pub default_text: &'static str,
 }
 
 impl ParamSpec {
     /// 这个参数是不是数值型（Float / Int）—— 只有数值型能挂关键帧。
     pub fn is_numeric(&self) -> bool {
         matches!(self.ty, ParamType::Float | ParamType::Int)
+    }
+
+    /// 按 `ty` 给出缺省的 `ParamValue`（新建参数 / 关键帧物化 / schema 导出用）。
+    pub fn default_value(&self) -> crate::ParamValue {
+        match self.ty {
+            ParamType::Float | ParamType::Int => crate::ParamValue::Number(self.default),
+            ParamType::Bool => crate::ParamValue::Bool(self.default != 0.0),
+            ParamType::Enum | ParamType::Color | ParamType::AssetRef | ParamType::Text => {
+                crate::ParamValue::Text(self.default_text.to_string())
+            }
+        }
     }
 }
 
@@ -251,6 +341,8 @@ const fn float(
         group,
         animatable: true,
         unit,
+        options: &[],
+        default_text: "",
     }
 }
 
@@ -275,6 +367,124 @@ const fn fixed_int(
         group,
         animatable: false,
         unit: None,
+        options: &[],
+        default_text: "",
+    }
+}
+
+/// 布尔参数（不可动画）。`default` 用 0/1 表达。
+pub const fn bool_param(
+    id: &'static str,
+    label: &'static str,
+    default: bool,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Bool,
+        min: None,
+        max: None,
+        default: if default { 1.0 } else { 0.0 },
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: "",
+    }
+}
+
+/// 枚举参数（不可动画）：值只允许 `options` 里的字符串。
+pub const fn enum_param(
+    id: &'static str,
+    label: &'static str,
+    options: &'static [&'static str],
+    default: &'static str,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Enum,
+        min: None,
+        max: None,
+        default: 0.0,
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options,
+        default_text: default,
+    }
+}
+
+/// 颜色参数（不可动画）：`#rgb` / `#rrggbb` / `#rrggbbaa`。
+pub const fn color_param(
+    id: &'static str,
+    label: &'static str,
+    default: &'static str,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Color,
+        min: None,
+        max: None,
+        default: 0.0,
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: default,
+    }
+}
+
+/// 素材引用参数（不可动画）：值是 `ProjectDoc.assets` 里的 id。
+pub const fn asset_ref_param(
+    id: &'static str,
+    label: &'static str,
+    default: &'static str,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::AssetRef,
+        min: None,
+        max: None,
+        default: 0.0,
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: default,
+    }
+}
+
+/// 文本参数（不可动画）。单行文本，长度上限见 `ParamValue` 校验（1024 字符）。
+pub const fn text_param(
+    id: &'static str,
+    label: &'static str,
+    default: &'static str,
+    group: &'static str,
+) -> ParamSpec {
+    ParamSpec {
+        id,
+        label,
+        ty: ParamType::Text,
+        min: None,
+        max: None,
+        default: 0.0,
+        step: 1.0,
+        group,
+        animatable: false,
+        unit: None,
+        options: &[],
+        default_text: default,
     }
 }
 
@@ -846,7 +1056,13 @@ pub const OVERLAY: EffectSpec = EffectSpec {
         float("r2", "渐变红", 0.0, 1.0, 0.0, 0.01, "颜色", None),
         float("g2", "渐变绿", 0.0, 1.0, 0.0, 0.01, "颜色", None),
         float("b2", "渐变蓝", 0.0, 1.0, 0.0, 0.01, "颜色", None),
-        fixed_int("shape", "形状", 0.0, 2.0, 0.0, 1.0, "形状"),
+        enum_param(
+            "shape",
+            "形状",
+            &["solid", "linear", "radial"],
+            "solid",
+            "形状",
+        ),
         float("angle", "角度", 0.0, 360.0, 0.0, 1.0, "形状", Some("°")),
     ],
     space: EffectSpace::Document,
@@ -1526,18 +1742,38 @@ mod tests {
                 assert!(!param.label.is_empty(), "{where_} 没有 label");
                 assert!(!param.group.is_empty(), "{where_} 没有 group");
                 assert!(param.step > 0.0, "{where_} 的 step 必须 > 0");
-                assert!(
-                    param.min.map_or(true, |min| min <= param.default)
-                        && param.max.map_or(true, |max| param.default <= max),
-                    "{where_} 的 default {} 不在 [{:?}..{:?}]",
-                    param.default,
-                    param.min,
-                    param.max
-                );
+                if param.is_numeric() {
+                    assert!(
+                        param.min.map_or(true, |min| min <= param.default)
+                            && param.max.map_or(true, |max| param.default <= max),
+                        "{where_} 的 default {} 不在 [{:?}..{:?}]",
+                        param.default,
+                        param.min,
+                        param.max
+                    );
+                }
                 assert!(
                     !param.animatable || param.is_numeric(),
                     "{where_} 不是数值型却标了 animatable"
                 );
+                if param.ty == ParamType::Enum {
+                    assert!(!param.options.is_empty(), "{where_} 是 Enum 却没有 options");
+                    assert!(
+                        param.options.contains(&param.default_text),
+                        "{where_} 的缺省 {:?} 不在 options {:?} 里",
+                        param.default_text,
+                        param.options
+                    );
+                }
+                if param.ty == ParamType::Color {
+                    let hex = param.default_text.trim_start_matches('#');
+                    assert!(
+                        matches!(hex.len(), 3 | 6 | 8)
+                            && hex.chars().all(|c| c.is_ascii_hexdigit()),
+                        "{where_} 的缺省颜色 {:?} 不是十六进制",
+                        param.default_text
+                    );
+                }
             }
         }
         // 至少要有一条不可动画的参数 —— 否则"只有 animatable 才出菱形"的判据永远测不到。

@@ -13,8 +13,9 @@
 //!
 //! # 版本
 //!
-//! 当前契约版本是 [`LAYER_SCHEMA_VERSION`]（v4）。v1 的 `Clip` 模型与 `schema::Project`
-//! 已删除，迁移梯子只剩 v2 → v3 → v4（见 [`migrate_v2_to_v3`] / [`migrate_v3_to_v4`]）。
+//! 当前契约版本是 [`LAYER_SCHEMA_VERSION`]（v5）。v1 的 `Clip` 模型与 `schema::Project`
+//! 已删除，迁移梯子只剩 v2 → v3 → v4 → v5（见 [`migrate_v2_to_v3`] / [`migrate_v3_to_v4`] /
+//! [`migrate_v4_to_v5`]）。
 //!
 //! # 时间：为什么是 start/end 而不是 start+duration
 //!
@@ -31,8 +32,12 @@ use crate::schema::{
     Effect, EffectSpec, Frame, Issue, Keyframe, TimebaseDto, TrackKind, TransitionSpec,
 };
 
-/// 当前契约版本。
-pub const LAYER_SCHEMA_VERSION: u32 = 4;
+/// 当前契约版本（v5：`Effect.params` 的值从 f32 升级成 `ParamValue`）。
+pub const LAYER_SCHEMA_VERSION: u32 = 5;
+
+/// v4 的版本号。**留着是因为迁移梯子要它**：v4 → v5 会把 `overlay.shape` 这类
+/// 数值枚举翻译成文本（v5 起参数值可以是字符串 / 布尔）。
+pub const LAYER_SCHEMA_VERSION_V4: u32 = 4;
 
 /// v3 的版本号。**留着是因为迁移梯子要它** —— 与 V2 同理。
 pub const LAYER_SCHEMA_VERSION_V3: u32 = 3;
@@ -1332,7 +1337,44 @@ pub fn migrate_v2_to_v3(timeline: &TimelineV2) -> TimelineV2 {
 /// 判据：同一份工程在 v3 与 v4 下**出片逐字节相同**（由测试钉住）。
 pub fn migrate_v3_to_v4(timeline: &TimelineV2) -> TimelineV2 {
     let mut next = timeline.clone();
+    next.schema = LAYER_SCHEMA_VERSION_V4;
+    next
+}
+
+/// v4 契约 → v5：`Effect.params` 从「纯 f32」升级成 `ParamValue`（数值 / 布尔 / 文本）。
+///
+/// * 数值参数 JSON 不变（`{"radius": 4}` 仍是数字），所以大部分 v4 工程**字节不变**；
+/// * 唯一的语义升级是 `overlay.shape`：v4 写成数字（0/1/2），v5 的 `ParamSpec` 声明它是
+///   `ParamType::Enum`（`solid` / `linear` / `radial`）。这里按同一套下标把旧数字翻成文本，
+///   否则升级后的工程会因类型不符被 v5 校验拒绝。
+///
+/// 判据：v4 写 `shape: 1` 的工程升到 v5 后渲染结果与 v4 **逐像素相同**（`slot_number`
+/// 把 `linear` 映射回 1）。
+pub fn migrate_v4_to_v5(timeline: &TimelineV2) -> TimelineV2 {
+    use crate::schema::ParamValue;
+    let mut next = timeline.clone();
     next.schema = LAYER_SCHEMA_VERSION;
+    for track in next.tracks.iter_mut() {
+        for layer in track.layers.iter_mut() {
+            for list in [&mut layer.effects, &mut layer.backdrop_effects] {
+                for effect in list.iter_mut() {
+                    if effect.kind != "overlay" {
+                        continue;
+                    }
+                    if let Some(value) = effect.params.get_mut("shape") {
+                        if let ParamValue::Number(number) = value {
+                            let name = match number.round() as i32 {
+                                1 => "linear",
+                                2 => "radial",
+                                _ => "solid",
+                            };
+                            *value = ParamValue::Text(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
     next
 }
 
@@ -2214,10 +2256,54 @@ mod tests {
         assert_eq!(v3.tracks, v2.tracks);
 
         let v4 = migrate_v3_to_v4(&v3);
-        assert_eq!(v4.schema, LAYER_SCHEMA_VERSION, "梯子末端必须是当前版本");
+        assert_eq!(v4.schema, LAYER_SCHEMA_VERSION_V4, "第三级应当落在 v4");
         // v4 只改转场的**类型表示**，不改任何值 —— 所以除 version 外必须逐字段相同。
         assert_eq!(v4.timebase, v3.timebase);
         assert_eq!(v4.tracks, v3.tracks, "v4 只动 version，不动任何元素");
+
+        let v5 = migrate_v4_to_v5(&v4);
+        assert_eq!(v5.schema, LAYER_SCHEMA_VERSION, "梯子末端必须是当前版本");
+        assert_eq!(v5.timebase, v4.timebase);
+        assert_eq!(
+            v5.tracks, v4.tracks,
+            "没有 overlay.shape 时 v5 不动任何元素"
+        );
+    }
+
+    #[test]
+    fn v4_的_overlay_数字形状升到_v5_变成枚举文本() {
+        let mut v4 = TimelineV2 {
+            schema: LAYER_SCHEMA_VERSION_V4,
+            timebase: tb(30, 1),
+            markers: Vec::new(),
+            tracks: vec![TrackV2 {
+                id: "v".to_string(),
+                kind: TrackKind::Video,
+                layers: vec![base_layer("c1", 0, 10)],
+                subtitle: None,
+                danmaku: None,
+                gain: 1.0,
+            }],
+        };
+        v4.tracks[0].layers[0].effects = vec![crate::schema::Effect {
+            kind: "overlay".to_string(),
+            params: std::collections::BTreeMap::from([
+                ("amount".to_string(), crate::schema::ParamValue::from(0.5)),
+                ("shape".to_string(), crate::schema::ParamValue::from(1.0)),
+            ]),
+            ..Default::default()
+        }];
+        let v5 = migrate_v4_to_v5(&v4);
+        assert_eq!(v5.schema, LAYER_SCHEMA_VERSION);
+        assert_eq!(
+            v5.tracks[0].layers[0].effects[0].params["shape"].as_str(),
+            Some("linear")
+        );
+        // 数值参数原样保留（JSON 不变）。
+        assert_eq!(
+            v5.tracks[0].layers[0].effects[0].params["amount"].as_f32(),
+            Some(0.5)
+        );
     }
 
     #[test]
@@ -2642,33 +2728,12 @@ pub fn validate_timeline_v2_with(timeline: &TimelineV2, effects: &[EffectSpec]) 
                         Some(spec) => {
                             for (name, value) in &effect.params {
                                 if let Some(param) = spec.param_spec(name) {
-                                    let below = param.min.is_some_and(|min| *value < min);
-                                    let above = param.max.is_some_and(|max| *value > max);
-                                    if !value.is_finite() || below || above {
-                                        let range = match (param.min, param.max) {
-                                            (Some(min), Some(max)) => format!("{min}..={max}"),
-                                            (Some(min), None) => format!(">= {min}"),
-                                            (None, Some(max)) => format!("<= {max}"),
-                                            (None, None) => "任意有限数".to_string(),
-                                        };
-                                        issues.push(Issue::new(
-                                            "effect_param_out_of_range",
-                                            &format!("{effect_path}.params.{name}"),
-                                            format!("参数 {name} 必须在 {range}，得到 {value}"),
-                                        ));
-                                    } else if param.ty == crate::schema::ParamType::Int
-                                        && value.fract() != 0.0
-                                    {
-                                        // 范围合法但类型不合法：`seed=1.5` 会让
-                                        // `ParamType::Int` 的声明变成摆设。
-                                        issues.push(Issue::new(
-                                            "effect_param_not_integer",
-                                            &format!("{effect_path}.params.{name}"),
-                                            format!(
-                                                "参数 {name} 是整数（ParamType::Int），得到 {value}"
-                                            ),
-                                        ));
-                                    }
+                                    crate::edit::validate_param_value(
+                                        param,
+                                        value,
+                                        &format!("{effect_path}.params.{name}"),
+                                        &mut issues,
+                                    );
                                 }
                             }
                             // # 「挂在有素材的图层上」= 这条特效不会被执行
@@ -3016,8 +3081,8 @@ mod v2_tests {
         bad.effects = vec![Effect {
             kind: "noise".to_string(),
             params: std::collections::BTreeMap::from([
-                ("amount".to_string(), 0.35),
-                ("seed".to_string(), 1.5),
+                ("amount".to_string(), crate::schema::ParamValue::from(0.35)),
+                ("seed".to_string(), crate::schema::ParamValue::from(1.5)),
             ]),
             ..Default::default()
         }];
@@ -3034,8 +3099,8 @@ mod v2_tests {
         good.effects = vec![Effect {
             kind: "noise".to_string(),
             params: std::collections::BTreeMap::from([
-                ("amount".to_string(), 0.35),
-                ("seed".to_string(), 3.0),
+                ("amount".to_string(), crate::schema::ParamValue::from(0.35)),
+                ("seed".to_string(), crate::schema::ParamValue::from(3.0)),
             ]),
             ..Default::default()
         }];
@@ -3164,7 +3229,10 @@ mod v2_tests {
         let mut l = layer("a", 0, 10);
         l.backdrop_effects = vec![Effect {
             kind: "gaussian_blur".to_string(),
-            params: std::collections::BTreeMap::from([("radius".to_string(), 4.0_f32)]),
+            params: std::collections::BTreeMap::from([(
+                "radius".to_string(),
+                crate::schema::ParamValue::from(4.0_f32),
+            )]),
             ..Default::default()
         }];
         let backdrop = timeline(vec![track("v", vec![l])]);
@@ -3185,6 +3253,8 @@ mod v2_tests {
                 group: "模糊",
                 animatable: true,
                 unit: Some("px"),
+                options: &[],
+                default_text: "",
             }],
             space: crate::schema::EffectSpace::Source,
             pipeline: crate::schema::EffectPipeline::SeparableBlur,
@@ -3210,7 +3280,10 @@ mod v2_tests {
         let mut bad = layer("a", 0, 10);
         bad.backdrop_effects = vec![Effect {
             kind: "gaussian_blur".to_string(),
-            params: std::collections::BTreeMap::from([("radius".to_string(), 9999.0_f32)]),
+            params: std::collections::BTreeMap::from([(
+                "radius".to_string(),
+                crate::schema::ParamValue::from(9999.0_f32),
+            )]),
             ..Default::default()
         }];
         let issues = validate_timeline_v2_with(&timeline(vec![track("v", vec![bad])]), &specs);

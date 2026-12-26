@@ -304,7 +304,7 @@ export async function checkHostWiring() {
     ],
     render_hints: { width: 320, height: 180 },
     timeline: {
-      schema: 4,
+      schema: 5,
       timebase: { num: 30, den: 1 },
       tracks: [
         { id: 'a', kind: 'video', layers: [{ id: 'y', start: 0, end: 10, effects: [

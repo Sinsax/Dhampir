@@ -1,5 +1,5 @@
 {
-  "project_schema": 2,
+  "project_schema": 3,
   "generator": {
     "app": "dhampir",
     "version": "0.0.1"

@@ -189,8 +189,9 @@ pub fn precheck(timeline: &TimelineV2, capabilities: &Capabilities) -> Vec<Issue
                     continue;
                 }
                 // 参数上限也属于能力：登记表知道契约允许到哪，对端才知道自己做到哪。
-                if let Some(radius) = effect.params.get("radius") {
-                    if radius.is_finite() && *radius > capabilities.max_blur_radius as f32 {
+                // 参数值现在是 `ParamValue`（数值 / 布尔 / 文本），只有数值型才参与半径比较。
+                if let Some(radius) = effect.params.get("radius").and_then(|value| value.as_f32()) {
+                    if radius.is_finite() && radius > capabilities.max_blur_radius as f32 {
                         issues.push(Issue::new(
                             "effect_exceeds_capability",
                             &format!("{effect_path}.params.radius"),
@@ -277,7 +278,7 @@ pub fn to_json<T: Serialize>(value: &T) -> String {
 /// 返回体形状一个键都没动；**导出面多一条** `dhampir_editor_schema` ——
 /// 属性面板 / 关键帧菱形读的 `ElementTypeSpec.props` + `EffectSpec.params`。
 /// 按「导出面变化也是破坏性变更」的口径，版本 +1。
-pub const HOST_API_VERSION: u32 = 9;
+pub const HOST_API_VERSION: u32 = 10;
 
 /// `dhampir_project_open` 的返回体。
 ///
@@ -350,7 +351,7 @@ pub struct TransformView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectView {
     pub kind: String,
-    pub params: BTreeMap<String, f32>,
+    pub params: BTreeMap<String, dhampir_timeline::schema::ParamValue>,
 }
 
 /// 图层清单里的一层。
@@ -703,7 +704,7 @@ pub struct EditorStateView {
 //
 // 这些形状以前只活在 `json!` 的字面量里 —— 键名没有类型，漏一个键要到 JS 那边
 // 读 `undefined` 才知道。现在它们与 `FrameResult` 等一样是 host_api 的命名 struct，
-// 并进入 `schema/host-api-v9.d.ts`。
+// 并进入 `schema/host-api-v10.d.ts`。
 //
 // **`HOST_API_VERSION` 不动**：这里只是把既有形状命名，没有加减任何字段。
 // 键集由 `tests` 里逐键钉住（`json!` 的 BTreeMap 序与 struct 声明序不同，
@@ -1205,7 +1206,7 @@ mod tests {
     /// 而「忘了升」正是版本号要防的那件事。
     #[test]
     fn 属性面板把版本推到九() {
-        assert_eq!(HOST_API_VERSION, 9);
+        assert_eq!(HOST_API_VERSION, 10);
     }
 
     /// ⚠️ `anchor_bottom` 缺省（1.0）时**不许进返回体** ——
@@ -1318,7 +1319,10 @@ mod tests {
                 },
                 effects: vec![EffectView {
                     kind: "gaussian_blur".to_string(),
-                    params: BTreeMap::from([("radius".to_string(), 4.0_f32)]),
+                    params: BTreeMap::from([(
+                        "radius".to_string(),
+                        dhampir_timeline::schema::ParamValue::from(4.0_f32),
+                    )]),
                 }],
             }],
             overlay: None,
@@ -1798,7 +1802,10 @@ mod tests {
             effects: vec![
                 dhampir_timeline::schema::Effect {
                     kind: "gaussian_blur".to_string(),
-                    params: std::collections::BTreeMap::from([("radius".to_string(), 64.0_f32)]),
+                    params: std::collections::BTreeMap::from([(
+                        "radius".to_string(),
+                        dhampir_timeline::schema::ParamValue::from(64.0_f32),
+                    )]),
                     ..Default::default()
                 },
                 dhampir_timeline::schema::Effect {
@@ -2955,6 +2962,8 @@ mod s2_effect_registry_tests {
             group: "测试",
             animatable: true,
             unit: None,
+            options: &[],
+            default_text: "",
         }],
         space: EffectSpace::Source,
         pipeline: EffectPipeline::ColorAdjust,
@@ -2996,7 +3005,12 @@ mod s2_effect_registry_tests {
             loop_source: false,
             effects: vec![Effect {
                 kind: "dummy_color_adjust".to_string(),
-                params: [("amount".to_string(), 0.5)].into_iter().collect(),
+                params: [(
+                    "amount".to_string(),
+                    dhampir_timeline::schema::ParamValue::from(0.5),
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             }],
             transition_in: None,

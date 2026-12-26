@@ -21,13 +21,15 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  *
  * 为什么是两份而不是一份：`emit_schema` 能出两种，而它们用途不同：
  *   - `doc-v1`      写入形态（工程文件），前端存盘/读盘看它；
- *   - `timeline-v4` **运行时契约本体**，两端渲染一致性看它。
+ *   - `timeline-v5` **运行时契约本体**，两端渲染一致性看它。
  *
  * v1 的裸契约（`timeline-v1`）已随 v1 schema 删除，不再生成。
  */
 export const FORMS = [
   { form: '--doc', stem: 'doc-v1' },
-  { form: '--timeline', stem: 'timeline-v4' },
+  { form: '--timeline', stem: 'timeline-v5' },
+  { form: '--effects', stem: 'effects' },
+  { form: '--commands', stem: 'commands' },
 ];
 
 /** 某个形态的派生物路径。 */
@@ -158,7 +160,7 @@ export function emitDts(schema) {
     '// 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。',
     '// 上游是 Rust 类型：crates/dhampir-timeline/src/{layer.rs,project.rs}。',
     '//',
-    '// 时间线契约是 TimelineV2（schema v4）；破坏性改动一律 +1。',
+    '// 时间线契约是 TimelineV2（schema v5）；破坏性改动一律 +1。',
     '',
   ];
   for (const name of Object.keys(defs).sort()) {
@@ -193,6 +195,122 @@ export function emitDts(schema) {
     lines.push('');
   }
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// effects / commands 的 TS 派生（不是从 JSON Schema 的 $defs 推，而是从
+// emit_schema 输出的注册表快照推 —— 它们的上游是 REGISTRY / command_specs）
+// ---------------------------------------------------------------------------
+
+function tsLiteral(value) {
+  if (typeof value === 'string') return JSON.stringify(value);
+  return String(value);
+}
+
+/** effects.schema.json → effects.d.ts（EffectKind 联合 + 各 kind 的参数类型）。 */
+export function emitEffectsDts(doc) {
+  const effects = Array.isArray(doc.effects) ? doc.effects : [];
+  const kinds = Array.isArray(doc.kinds) ? doc.kinds : effects.map((e) => e.kind);
+  const lines = [
+    '// 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。',
+    '// 上游是 Rust 注册表：crates/dhampir-effects/src/lib.rs（REGISTRY）。',
+    '//',
+    '// 属性面板与关键帧菱形只读这张表；加一个特效 = 加一条 EffectSpec + REGISTRY + fixture。',
+    '',
+    'export type EffectKind = ' + kinds.map(tsLiteral).join(' | ') + ';',
+    'export type ParamType = "float" | "int" | "bool" | "enum" | "color" | "asset_ref" | "text";',
+    '',
+    'export interface ParamSpec {',
+    '  id: string;',
+    '  label: string;',
+    '  type: ParamType;',
+    '  min: number | null;',
+    '  max: number | null;',
+    '  default: number | boolean | string;',
+    '  step: number;',
+    '  group: string;',
+    '  animatable: boolean;',
+    '  unit: string | null;',
+    '  options: string[];',
+    '}',
+    '',
+    'export interface EffectSpec {',
+    '  kind: EffectKind;',
+    '  title: string;',
+    '  menu_group: string;',
+    '  pipeline: string;',
+    '  space: string;',
+    '  window_default: { attack: number; hold: number; release: number } | null;',
+    '  params: ParamSpec[];',
+    '}',
+    '',
+    'export interface EffectParamsMap {',
+  ];
+  for (const effect of effects) {
+    const fields = (effect.params || []).map((param) => {
+      const ty = param.type === 'float' || param.type === 'int'
+        ? 'number'
+        : param.type === 'bool'
+          ? 'boolean'
+          : param.type === 'enum'
+            ? param.options.map(tsLiteral).join(' | ')
+            : 'string';
+      return '    ' + JSON.stringify(param.id) + ': ' + ty + ';';
+    });
+    lines.push('  ' + JSON.stringify(effect.kind) + ': {');
+    lines.push(...fields);
+    lines.push('  };');
+  }
+  lines.push('}');
+  lines.push('');
+  lines.push('export type EffectParams<K extends EffectKind> = EffectParamsMap[K];');
+  lines.push('');
+  return lines.join('\n');
+}
+
+/** commands.schema.json → commands.d.ts（CommandId 联合 + CommandArgs<K> 映射）。 */
+export function emitCommandsDts(doc) {
+  const commands = Array.isArray(doc.commands) ? doc.commands : [];
+  const lines = [
+    '// 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。',
+    '// 上游是 Rust 命令层：crates/dhampir-timeline/src/commands.rs（command_specs）。',
+    '',
+    'export type CommandId = ' + commands.map((c) => tsLiteral(c.id)).join(' | ') + ';',
+    'export type CommandScope = "doc";',
+    'export type CommandCoalesce = "none" | "gesture";',
+    '',
+    'export interface CommandSpec {',
+    '  id: CommandId;',
+    '  title: string;',
+    '  scope: CommandScope;',
+    '  coalesce: CommandCoalesce;',
+    '  args_schema: Record<string, unknown>;',
+    '}',
+    '',
+    'export interface CommandArgsMap {',
+  ];
+  for (const command of commands) {
+    const schema = command.args_schema || {};
+    const props = schema.properties || {};
+    const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+    lines.push('  ' + JSON.stringify(command.id) + ': {');
+    for (const key of Object.keys(props).sort()) {
+      lines.push('    ' + key + (required.has(key) ? '' : '?') + ': ' + tsType(props[key], {}) + ';');
+    }
+    lines.push('  };');
+  }
+  lines.push('}');
+  lines.push('');
+  lines.push('export type CommandArgs<K extends CommandId> = CommandArgsMap[K];');
+  lines.push('');
+  return lines.join('\n');
+}
+
+/** 按 stem 选 .d.ts 生成器：effects / commands 走各自的快照，其余走 schemars。 */
+export function emitDtsFor(stem, schema) {
+  if (stem === 'effects') return emitEffectsDts(schema);
+  if (stem === 'commands') return emitCommandsDts(schema);
+  return emitDts(schema);
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +374,22 @@ function runSelfTest() {
     tsType({ type: 'object', additionalProperties: { type: 'number' } }, {}) === 'Record<string, number>',
   ]);
   cases.push(['BOM 要被剥掉', stripBom('\ufeff{}') === '{}' && stripBom('{}') === '{}']);
+  const fxDts = emitEffectsDts({
+    kinds: ['gaussian_blur', 'overlay'],
+    effects: [
+      { kind: 'gaussian_blur', params: [{ id: 'radius', type: 'float' }] },
+      { kind: 'overlay', params: [{ id: 'shape', type: 'enum', options: ['solid', 'linear', 'radial'] }] },
+    ],
+  });
+  cases.push(['effects.d.ts 有 EffectKind 联合', fxDts.includes('export type EffectKind = "gaussian_blur" | "overlay";')]);
+  cases.push(['effects.d.ts 按 ParamType 出字段类型', fxDts.includes('"radius": number;') && fxDts.includes('"shape": "solid" | "linear" | "radial";')]);
+  cases.push(['effects.d.ts 有 EffectParams', fxDts.includes('export type EffectParams<K extends EffectKind> = EffectParamsMap[K];')]);
+  const cmdDts = emitCommandsDts({
+    commands: [{ id: 'timeline.split', args_schema: { type: 'object', required: ['layer'], properties: { layer: { type: 'string' }, at: { type: 'integer' } } } }],
+  });
+  cases.push(['commands.d.ts 有 CommandId 联合', cmdDts.includes('export type CommandId = "timeline.split";')]);
+  cases.push(['commands.d.ts 必填/可选出问号', cmdDts.includes('    layer: string;') && cmdDts.includes('    at?: number;')]);
+  cases.push(['commands.d.ts 有 CommandArgs 映射', cmdDts.includes('export type CommandArgs<K extends CommandId> = CommandArgsMap[K];')]);
 
   const dts = emitDts({
     $defs: {
@@ -295,7 +429,7 @@ function main() {
 
     if (write) {
       writeFileSync(schemaPath, fresh);
-      writeFileSync(dtsPath, emitDts(JSON.parse(fresh)));
+      writeFileSync(dtsPath, emitDtsFor(stem, JSON.parse(fresh)));
       continue;
     }
 
@@ -312,7 +446,7 @@ function main() {
     }
     // 有一个刻意的细节：.d.ts 是**从仓库里那份 schema** 推的，不是从刚拿到的 fresh 推的。
     // 这样"schema 落后了"与"d.ts 落后了"是两个独立的结论，而不是一条错盖两张嘴。
-    const fromCommitted = emitDts(JSON.parse(stripBom(readFileSync(schemaPath, 'utf8'))));
+    const fromCommitted = emitDtsFor(stem, JSON.parse(stripBom(readFileSync(schemaPath, 'utf8'))));
     if (stripBom(readFileSync(dtsPath, 'utf8')) !== fromCommitted) {
       problems.push(stem + '.d.ts 与 schema 不一致——跑 --write');
     }

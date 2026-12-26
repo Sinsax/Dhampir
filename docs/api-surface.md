@@ -32,6 +32,7 @@
 - `dhampir_asset_load_animation`
 - `dhampir_build_id`
 - `dhampir_command_apply`
+- `dhampir_command_apply_ex`
 - `dhampir_command_specs`
 - `dhampir_editor_schema`
 - `dhampir_editor_state`

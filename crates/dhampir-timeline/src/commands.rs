@@ -17,6 +17,23 @@ pub struct CommandSpec {
     pub title: &'static str,
     pub scope: &'static str,
     pub args_schema: Value,
+    /// 连续输入（拖拽 / 拖滑杆）的合并语义：`"gesture"` = 调用方应带 `coalesceKey`
+    /// 走 `dhampir_command_apply_ex`（一次手势一步撤销）；`"none"` = 每次一条历史。
+    pub coalesce: &'static str,
+}
+
+/// 哪些命令带手势合并语义（拖拽 move/trim/roll/slip/slide / 拖滑杆 setProps）。
+fn coalesce_of(command_id: &str) -> &'static str {
+    match command_id {
+        "timeline.move"
+        | "timeline.trim"
+        | "timeline.ripple_trim"
+        | "timeline.roll"
+        | "timeline.slip"
+        | "timeline.slide"
+        | "timeline.setProps" => "gesture",
+        _ => "none",
+    }
 }
 
 /// 命令分发失败的原因。
@@ -67,6 +84,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[0].0,
             title: COMMANDS[0].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[0].0),
             args_schema: object(
                 &["track", "asset", "at", "source_in", "length"],
                 json!({
@@ -83,6 +101,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[1].0,
             title: COMMANDS[1].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[1].0),
             args_schema: object(
                 &["layer", "edge", "to"],
                 json!({
@@ -96,6 +115,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[2].0,
             title: COMMANDS[2].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[2].0),
             args_schema: object(
                 &["layer", "at"],
                 json!({ "layer": { "type": "string" }, "at": { "type": "integer" } }),
@@ -105,6 +125,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[3].0,
             title: COMMANDS[3].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[3].0),
             args_schema: object(
                 &["layer", "to"],
                 json!({
@@ -118,6 +139,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[4].0,
             title: COMMANDS[4].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[4].0),
             args_schema: object(
                 &["layer"],
                 json!({
@@ -130,6 +152,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[5].0,
             title: COMMANDS[5].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[5].0),
             args_schema: object(
                 &["timebase", "width", "height"],
                 json!({
@@ -143,6 +166,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[6].0,
             title: COMMANDS[6].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[6].0),
             args_schema: object(
                 &["layer", "edge", "to"],
                 json!({
@@ -156,6 +180,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[7].0,
             title: COMMANDS[7].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[7].0),
             args_schema: object(
                 &["layer", "to"],
                 json!({ "layer": { "type": "string" }, "to": { "type": "integer" } }),
@@ -165,6 +190,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[8].0,
             title: COMMANDS[8].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[8].0),
             args_schema: object(
                 &["layer", "by"],
                 json!({ "layer": { "type": "string" }, "by": { "type": "integer" } }),
@@ -174,6 +200,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[9].0,
             title: COMMANDS[9].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[9].0),
             args_schema: object(
                 &["layer", "by"],
                 json!({ "layer": { "type": "string" }, "by": { "type": "integer" } }),
@@ -183,12 +210,16 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[10].0,
             title: COMMANDS[10].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[10].0),
             args_schema: object(
                 &["layer", "path", "value"],
                 json!({
                     "layer": { "type": "string" },
                     "path": { "type": "string" },
-                    "value": { "type": "number" }
+                    "value": {
+                        "type": ["number", "boolean", "string"],
+                        "description": "ParamValue：数值 / 布尔 / 文本（Enum·Color·AssetRef 走文本）"
+                    }
                 }),
             ),
         },
@@ -196,6 +227,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[11].0,
             title: COMMANDS[11].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[11].0),
             args_schema: object(
                 &["layer", "target", "keyframes"],
                 json!({
@@ -220,6 +252,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[12].0,
             title: COMMANDS[12].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[12].0),
             args_schema: object(
                 &["layers", "timebase", "track", "at"],
                 json!({
@@ -238,6 +271,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[13].0,
             title: COMMANDS[13].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[13].0),
             args_schema: object(
                 &["layers"],
                 json!({ "layers": { "type": "array", "items": { "type": "string" } } }),
@@ -247,6 +281,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
             id: COMMANDS[14].0,
             title: COMMANDS[14].1,
             scope: "doc",
+            coalesce: coalesce_of(COMMANDS[14].0),
             args_schema: object(
                 &["layers"],
                 json!({ "layers": { "type": "array", "items": { "type": "string" } } }),
@@ -286,17 +321,23 @@ pub fn apply_command(
 /// **与 Rust 注册表同源** —— UI 不写第二张表。由 wasm `dhampir_editor_schema()` 导出。
 pub fn editor_schema_json() -> Value {
     let param_json = |param: &crate::schema::ParamSpec| {
+        let default = match param.default_value() {
+            crate::schema::ParamValue::Number(v) => json!(v),
+            crate::schema::ParamValue::Bool(v) => json!(v),
+            crate::schema::ParamValue::Text(v) => json!(v),
+        };
         json!({
             "id": param.id,
             "label": param.label,
             "type": param.ty,
             "min": param.min,
             "max": param.max,
-            "default": param.default,
+            "default": default,
             "step": param.step,
             "group": param.group,
             "animatable": param.animatable,
             "unit": param.unit,
+            "options": param.options,
         })
     };
     let elements: Vec<Value> = crate::element::ELEMENT_TYPES
@@ -503,7 +544,7 @@ mod tests {
             EditOp::SetProps {
                 layer: "c".to_string(),
                 path: "opacity".to_string(),
-                value: 0.5,
+                value: 0.5.into(),
             }
         );
         let keys = op_for_command(
@@ -661,16 +702,57 @@ mod tests {
     }
 
     #[test]
+    fn 手势命令标了_gesture_合并语义() {
+        let specs = command_specs();
+        for spec in &specs {
+            let want = matches!(
+                spec.id,
+                "timeline.move"
+                    | "timeline.trim"
+                    | "timeline.ripple_trim"
+                    | "timeline.roll"
+                    | "timeline.slip"
+                    | "timeline.slide"
+                    | "timeline.setProps"
+            );
+            assert_eq!(
+                spec.coalesce,
+                if want { "gesture" } else { "none" },
+                "{} 的 coalesce",
+                spec.id
+            );
+        }
+        let set_props = specs
+            .iter()
+            .find(|spec| spec.id == "timeline.setProps")
+            .expect("setProps");
+        assert_eq!(
+            set_props.args_schema["properties"]["value"]["type"],
+            json!(["number", "boolean", "string"])
+        );
+    }
+
+    #[test]
     fn n3_editor_schema_has_elements_effects_and_param_specs() {
         let schema = editor_schema_json();
         assert_eq!(schema["version"], 1);
         let elements = schema["elements"].as_array().expect("elements");
-        assert_eq!(elements.len(), 4);
+        assert_eq!(elements.len(), 6);
         let kinds: Vec<&str> = elements
             .iter()
             .map(|e| e["kind"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, vec!["video", "image", "audio", "adjustment"]);
+        assert_eq!(
+            kinds,
+            vec![
+                "video",
+                "image",
+                "audio",
+                "adjustment",
+                "subtitle",
+                "danmaku"
+            ]
+        );
         for element in elements {
             assert!(element["props"].as_array().is_some_and(|p| !p.is_empty()));
             for prop in element["props"].as_array().unwrap() {
@@ -685,6 +767,7 @@ mod tests {
                     "group",
                     "animatable",
                     "unit",
+                    "options",
                 ] {
                     assert!(prop.get(field).is_some(), "{prop:?} 缺 {field}");
                 }
@@ -697,10 +780,45 @@ mod tests {
             assert!(effect["menu_group"].as_str().is_some_and(|s| !s.is_empty()));
             for param in effect["params"].as_array().expect("params") {
                 let ty = param["type"].as_str().expect("type");
-                assert!(ty == "float" || ty == "int", "未知 type {ty}");
+                assert!(
+                    matches!(
+                        ty,
+                        "float" | "int" | "bool" | "enum" | "color" | "asset_ref" | "text"
+                    ),
+                    "未知 type {ty}"
+                );
                 assert!(param["animatable"].is_boolean());
+                if ty == "enum" {
+                    assert!(
+                        param["options"]
+                            .as_array()
+                            .is_some_and(|options| !options.is_empty()),
+                        "enum 必须有 options：{param:?}"
+                    );
+                }
+                if ty == "float" || ty == "int" {
+                    assert!(param["default"].is_number());
+                }
+                if ty == "bool" {
+                    assert!(param["default"].is_boolean());
+                }
+                if ty == "enum" || ty == "color" || ty == "asset_ref" || ty == "text" {
+                    assert!(param["default"].is_string());
+                }
             }
         }
+        // 六种元素类型的 capabilities：字幕/弹幕是轨道级样式，不能 trim/split。
+        let subtitle = elements
+            .iter()
+            .find(|e| e["kind"] == "subtitle")
+            .expect("subtitle");
+        assert_eq!(subtitle["capabilities"]["trim"], false);
+        assert_eq!(subtitle["capabilities"]["split"], false);
+        let danmaku = elements
+            .iter()
+            .find(|e| e["kind"] == "danmaku")
+            .expect("danmaku");
+        assert_eq!(danmaku["capabilities"]["slide"], false);
         let blur = effects
             .iter()
             .find(|effect| effect["kind"] == "gaussian_blur")

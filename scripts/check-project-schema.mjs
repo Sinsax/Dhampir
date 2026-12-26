@@ -112,6 +112,7 @@ function runSelfTest() {
   expect('对象键 1 -> 报', literalProblems('const d = { project_schema: 1 };', 2).length === 1);
   expect('对象键 2 -> 过', literalProblems('const d = { project_schema: 2 };', 2).length === 0);
   expect('JSON 1 -> 报', literalProblems('{"project_schema": 1}', 2).length === 1);
+  expect('JSON 2 -> 过', literalProblems('{"project_schema": 2}', 2).length === 0);
   expect('断言 === 1 -> 报', literalProblems('p.project_schema === 1 && x', 2).length === 1);
   expect('断言 === 2 -> 过', literalProblems('p.project_schema === 2 && x', 2).length === 0);
   expect('无字面量 -> 过', literalProblems('project_schema 工程文件契约（2）', 2).length === 0);

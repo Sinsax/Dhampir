@@ -1,4 +1,4 @@
-//! 把 host API 的返回体形状导成 JSON Schema —— `schema/host-api-v9.d.ts` 的上游。
+//! 把 host API 的返回体形状导成 JSON Schema —— `schema/host-api-v10.d.ts` 的上游。
 //!
 //! 跑：
 //!   cargo run -q -p dhampir-host-protocol --features json-schema --example emit_host_api_schema

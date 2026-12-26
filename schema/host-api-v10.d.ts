@@ -1,5 +1,5 @@
 // 本文件由 scripts/host-api-contract.mjs 生成——**不要手改**。
-// 上游是 Rust 类型：crates/dhampir-host-protocol/src/lib.rs（HOST_API_VERSION = 9）。
+// 上游是 Rust 类型：crates/dhampir-host-protocol/src/lib.rs（HOST_API_VERSION = 10）。
 //
 // wasm / worker 两个宿主共用的返回体形状。改形状 = 升 HOST_API_VERSION，再 --write。
 
@@ -146,7 +146,7 @@ export interface EditorStateView {
 
 export interface EffectView {
   kind: string;
-  params: Record<string, number>;
+  params: Record<string, ParamValue>;
 }
 
 export interface ExportAcceptedView {
@@ -247,6 +247,8 @@ export interface OverlayView {
   /** **字幕**的画法。 */
   subtitle_style: TextStyleView;
 }
+
+export type ParamValue = number | boolean | string;
 
 export interface ProbeResult {
   bytes: number;

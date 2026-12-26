@@ -1,7 +1,7 @@
 // 本文件由 scripts/timeline-contract.mjs 生成——**不要手改**。
 // 上游是 Rust 类型：crates/dhampir-timeline/src/{layer.rs,project.rs}。
 //
-// 时间线契约是 TimelineV2（schema v4）；破坏性改动一律 +1。
+// 时间线契约是 TimelineV2（schema v5）；破坏性改动一律 +1。
 
 export interface Asset {
   /** 内容指纹。**只记录，不校验** —— 怎么算是宿主的事。 */
@@ -71,7 +71,7 @@ export interface Effect {
   /** 整体混合强度，与 `window` 的包络**相乘**。缺省 1.0。 */
   opacity?: number;
   /** 参数用 BTreeMap：同一份工程序列化出来必须**逐字节相同**，HashMap 做不到这点。 */
-  params?: Record<string, number>;
+  params?: Record<string, ParamValue>;
   /** 时间窗。缺省 `Always` = 老工程的行为（整个图层生命周期都生效）。 */
   window?: Window;
 }
@@ -169,6 +169,8 @@ export interface OuterStroke {
   /** 外圈宽度（目标高的比例；**外侧宽**口径）。 */
   ratio: number;
 }
+
+export type ParamValue = number | boolean | string;
 
 export interface PerCharSpec {
   /** **曲线**（`back_out` / `linear` / …），名字与 */

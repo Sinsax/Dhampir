@@ -472,13 +472,13 @@ function main() {
   report.worst_error_frames = worst;
 
   const doc = {
-    project_schema: 2,
+    project_schema: 3,
     generator: { app: 'waapi2doc', version: '0.0.1' },
     meta: { title: 'WAAPI 转译（' + inputPath.split(/[\\/]/).pop() + '）', created_at: null, modified_at: null },
     assets: [],
     timeline: {
-      // 4 = layer::LAYER_SCHEMA_VERSION（当前）。
-      schema: 4,
+      // 5 = layer::LAYER_SCHEMA_VERSION（当前）。
+      schema: 5,
       timebase,
       markers: [],
       // **一条动画一条轨**，不是全塞进一条轨：

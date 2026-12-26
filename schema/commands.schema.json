@@ -1,0 +1,410 @@
+{
+  "$comment": "由 emit_schema --commands 生成；上游是 dhampir-timeline::commands::command_specs()。",
+  "commands": [
+    {
+      "args_schema": {
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "length": {
+            "type": "integer"
+          },
+          "source_in": {
+            "type": "integer"
+          },
+          "track": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "asset",
+          "at",
+          "source_in",
+          "length"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.insert",
+      "scope": "doc",
+      "title": "Insert"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "edge": {
+            "enum": [
+              "in",
+              "out"
+            ],
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "layer",
+          "edge",
+          "to"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.trim",
+      "scope": "doc",
+      "title": "Trim"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "layer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "at"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.split",
+      "scope": "doc",
+      "title": "Split"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layer": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "track": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "to"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.move",
+      "scope": "doc",
+      "title": "Move"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layer": {
+            "type": "string"
+          },
+          "ripple": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "layer"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.remove",
+      "scope": "doc",
+      "title": "Remove"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "height": {
+            "type": "integer"
+          },
+          "timebase": {
+            "type": "object"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "timebase",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.set_sequence",
+      "scope": "doc",
+      "title": "Set Sequence"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "edge": {
+            "enum": [
+              "in",
+              "out"
+            ],
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "layer",
+          "edge",
+          "to"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.ripple_trim",
+      "scope": "doc",
+      "title": "Ripple Trim"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layer": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "layer",
+          "to"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.roll",
+      "scope": "doc",
+      "title": "Roll"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "by": {
+            "type": "integer"
+          },
+          "layer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "by"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.slip",
+      "scope": "doc",
+      "title": "Slip"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "by": {
+            "type": "integer"
+          },
+          "layer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "by"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.slide",
+      "scope": "doc",
+      "title": "Slide"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layer": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "value": {
+            "description": "ParamValue：数值 / 布尔 / 文本（Enum·Color·AssetRef 走文本）",
+            "type": [
+              "number",
+              "boolean",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "layer",
+          "path",
+          "value"
+        ],
+        "type": "object"
+      },
+      "coalesce": "gesture",
+      "id": "timeline.setProps",
+      "scope": "doc",
+      "title": "Set Props"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "keyframes": {
+            "items": {
+              "properties": {
+                "easing": {
+                  "type": "string"
+                },
+                "frame": {
+                  "type": "integer"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "frame",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layer",
+          "target",
+          "keyframes"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.setKeyframes",
+      "scope": "doc",
+      "title": "Set Keyframes"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "layers": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "timebase": {
+            "properties": {
+              "den": {
+                "type": "integer"
+              },
+              "num": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "num",
+              "den"
+            ],
+            "type": "object"
+          },
+          "track": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "layers",
+          "timebase",
+          "track",
+          "at"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "clipboard.paste",
+      "scope": "doc",
+      "title": "Paste Layers"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "layers"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "clipboard.duplicate",
+      "scope": "doc",
+      "title": "Duplicate Layers"
+    },
+    {
+      "args_schema": {
+        "properties": {
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "layers"
+        ],
+        "type": "object"
+      },
+      "coalesce": "none",
+      "id": "timeline.removeMany",
+      "scope": "doc",
+      "title": "Remove Many"
+    }
+  ],
+  "title": "dhampir commands"
+}

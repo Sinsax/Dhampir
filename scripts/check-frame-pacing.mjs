@@ -245,7 +245,7 @@ function main() {
 
   // ---- 2. 工程（自包含：不依赖 fixtures 里的任何素材）----
   const doc = {
-    project_schema: 2,
+    project_schema: 3,
     generator: { app: 'dhampir', version: '0.2.0' },
     meta: { title: 'D5 最小复现：亮度斜坡源 + 30 帧工程（自包含）', created_at: null, modified_at: null },
     assets: [{
